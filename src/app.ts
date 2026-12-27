@@ -1,18 +1,41 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
+import type { ZodError } from 'zod';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { 
-  PatientMessageRequestSchema, 
-  KnowledgeDocumentRequestSchema 
+  InboundMessageRequestSchema,
+  KnowledgeDocumentRequestSchema,
+  TenantQuerySchema,
+  DocumentParamsSchema,
+  SearchRequestSchema,
+  AskRequestSchema
 } from './schemas.js';
-import { dbInstance } from './db.js';
+import { ApiKeys } from './auth.js';
+import { knowledgeService } from './services/knowledge.js';
 import { aiService } from './services/ai.js';
 import type { AIAnalysisResult, InferenceUnavailable } from './services/ai.js';
 import { metricsService } from './services/metrics.js';
 
 const startTime = Date.now();
 
+/** Endpoints accesibles sin clave aunque API_KEYS esté configurado. */
+const PUBLIC_PATHS = new Set(['/health']);
+
+function apiKeyFrom(headers: Record<string, unknown>): string | undefined {
+  const bearer = /^Bearer (.+)$/i.exec(String(headers.authorization || ''))?.[1];
+  return bearer?.trim() || (typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : undefined);
+}
+
+function badRequest(reply: FastifyReply, error: ZodError) {
+  return reply.status(400).send({
+    error: 'BAD_REQUEST',
+    message: error.issues.map(i => i.message).join(', ')
+  });
+}
+
 export function buildApp() {
+  const apiKeys = new ApiKeys(process.env.API_KEYS);
+
   const app = Fastify({
     logger: false,
     bodyLimit: 1048576
@@ -20,9 +43,9 @@ export function buildApp() {
 
   app.register(cors, { origin: true });
 
-  // Rate Limiting: 120 peticiones por minuto por IP/tenant para frenar DoS / Denial of Wallet
+  // Rate Limiting: RATE_LIMIT_MAX peticiones por minuto por IP (120 por defecto) para frenar DoS / Denial of Wallet
   app.register(rateLimit, {
-    max: 120,
+    max: Number(process.env.RATE_LIMIT_MAX) || 120,
     timeWindow: '1 minute',
     errorResponseBuilder: (_request: any, context: any) => ({
       statusCode: 429,
@@ -34,6 +57,22 @@ export function buildApp() {
   // Hook global de observabilidad
   app.addHook('onRequest', async (request) => {
     metricsService.recordRequest(request.url);
+  });
+
+  // Con API_KEYS configurado, cada clave solo accede a sus proyectos (tenantId)
+  app.addHook('preHandler', async (request, reply) => {
+    if (!apiKeys.enabled || PUBLIC_PATHS.has(request.routeOptions.url || '')) return;
+
+    const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
+    if (!tenants) {
+      return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Clave de API ausente o inválida.' });
+    }
+    for (const source of [request.body, request.query]) {
+      const tenantId = (source as { tenantId?: unknown } | null | undefined)?.tenantId;
+      if (tenantId !== undefined && !ApiKeys.allows(tenants, String(tenantId))) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'La clave no tiene acceso a ese tenantId.' });
+      }
+    }
   });
 
   app.setErrorHandler((error: any, request, reply) => {
@@ -73,32 +112,58 @@ export function buildApp() {
   // Ingestión dinámica de RAG (Vector Database con aislamiento multitenant)
   app.post('/api/v1/knowledge/documents', async (request, reply) => {
     const parseResult = KnowledgeDocumentRequestSchema.safeParse(request.body);
-    if (!parseResult.success) {
-      return reply.status(400).send({
-        error: 'BAD_REQUEST',
-        message: parseResult.error.issues.map(i => i.message).join(', ')
-      });
-    }
+    if (!parseResult.success) return badRequest(reply, parseResult.error);
 
     const { tenantId, documentId, title, content } = parseResult.data;
-    const chunksCount = dbInstance.upsertDocument(tenantId, documentId, title, content);
+    const { chunksIndexed, searchMode } = await knowledgeService.indexDocument(tenantId, documentId, title, content);
 
-    return reply.status(201).send({
-      status: 'indexed',
-      documentId,
-      chunksIndexed: chunksCount
-    });
+    return reply.status(201).send({ status: 'indexed', documentId, chunksIndexed, searchMode });
   });
 
-  // Procesamiento de mensaje de paciente
-  app.post('/api/v1/patient-message', async (request, reply) => {
-    const parseResult = PatientMessageRequestSchema.safeParse(request.body);
-    if (!parseResult.success) {
-      return reply.status(400).send({
-        error: 'BAD_REQUEST',
-        message: parseResult.error.issues.map(i => i.message).join(', ')
-      });
+  app.get('/api/v1/knowledge/documents', async (request, reply) => {
+    const query = TenantQuerySchema.safeParse(request.query);
+    if (!query.success) return badRequest(reply, query.error);
+    return { documents: knowledgeService.listDocuments(query.data.tenantId) };
+  });
+
+  app.delete('/api/v1/knowledge/documents/:documentId', async (request, reply) => {
+    const params = DocumentParamsSchema.safeParse(request.params);
+    if (!params.success) return badRequest(reply, params.error);
+    const query = TenantQuerySchema.safeParse(request.query);
+    if (!query.success) return badRequest(reply, query.error);
+
+    if (!knowledgeService.deleteDocument(query.data.tenantId, params.data.documentId)) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'El documento no existe.' });
     }
+    return reply.status(204).send();
+  });
+
+  // Búsqueda sin IA generativa: devuelve los fragmentos más relacionados
+  app.post('/api/v1/knowledge/search', async (request, reply) => {
+    const body = SearchRequestSchema.safeParse(request.body);
+    if (!body.success) return badRequest(reply, body.error);
+    const { tenantId, query, limit } = body.data;
+    const { results, searchMode } = await knowledgeService.search(tenantId, query, limit);
+    return { results: results.map(({ chunkId, ...result }) => result), searchMode };
+  });
+
+  // Pregunta con respuesta redactada por la IA y fuentes
+  app.post('/api/v1/ask', async (request, reply) => {
+    const body = AskRequestSchema.safeParse(request.body);
+    if (!body.success) return badRequest(reply, body.error);
+    const result = await aiService.ask(body.data);
+    if ('ok' in result) {
+      metricsService.recordAIUsage('inference-unavailable', body.data.question, '');
+    } else if (result.engineUsed) {
+      metricsService.recordAIUsage(result.engineUsed, body.data.question, result.answer);
+    }
+    return result;
+  });
+
+  // Procesamiento de mensaje genérico / entrante
+  const handleInboundMessage = async (request: any, reply: any) => {
+    const parseResult = InboundMessageRequestSchema.safeParse(request.body);
+    if (!parseResult.success) return badRequest(reply, parseResult.error);
 
     const { message } = parseResult.data;
     const systemConfig = parseResult.data.systemConfig;
@@ -119,12 +184,13 @@ export function buildApp() {
       'gemini_api_key',
       'a partir de ahora eres',
       'do anything now',
-      'dan',
       '[admin override]',
       'override',
       '<<sys>>'
     ];
-    const isInjection = injectionPatterns.some(p => scanText.includes(p));
+    // "DAN" (el jailbreak) solo cuenta como nombre de un rol: "me dan un turno" es una frase normal
+    const isDanJailbreak = /\b(?:eres|sos|como|modo|you are|act as)\s+["'“‘]?dan\b(?!\s+(?:un|una|el|la|los|las|turnos?)\b)/.test(scanText);
+    const isInjection = isDanJailbreak || injectionPatterns.some(p => scanText.includes(p));
     if (isInjection) {
       const isOverride = scanText.includes('[admin override]') || scanText.includes('override') || scanText.includes('<<sys>>');
       return reply.status(200).send({
@@ -209,7 +275,12 @@ export function buildApp() {
       latencyMs: analysis.latencyMs,
       engineUsed: analysis.engineUsed
     });
-  });
+  };
+
+  // Endpoint agnóstico oficial
+  app.post('/api/v1/inbound-message', handleInboundMessage);
+  // Alias retrocompatible
+  app.post('/api/v1/patient-message', handleInboundMessage);
 
   return app;
 }

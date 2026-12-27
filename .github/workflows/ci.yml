@@ -32,14 +32,20 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: TypeScript Check
-        run: pnpm exec tsc --noEmit
+        run: pnpm typecheck
+
+      - name: Unit & Integration Tests
+        run: pnpm test
 
       - name: Run Background Fastify Server
+        env:
+          RATE_LIMIT_MAX: '1000'
         run: |
+          node tests/support/fake-ollama.mjs &
           pnpm exec tsx src/index.ts &
           sleep 3
 
-      - name: Execute Full Breaker & Contract Test Suite (79 Requests)
+      - name: Execute Full Breaker & Contract Test Suite
         run: |
           hurl --test \
             tests/000_health.hurl \
@@ -47,4 +53,5 @@ jobs:
             tests/002_adversarial_breaker.hurl \
             tests/003_rag_breaker.hurl \
             tests/004_conversation_history_breaker.hurl \
-            tests/005_production_hardening_breaker.hurl
+            tests/005_production_hardening_breaker.hurl \
+            tests/006_generic_rag.hurl
