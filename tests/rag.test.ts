@@ -191,6 +191,7 @@ describe('claves por proyecto', () => {
     assert.equal((await search('tienda', { 'x-api-key': 'otra' })).statusCode, 401);
     assert.equal((await secured.inject('/metrics')).statusCode, 401);
     assert.equal((await secured.inject('/health')).statusCode, 200);
+    assert.equal((await secured.inject('/probar')).statusCode, 200);
   });
 
   it('limita cada clave a sus proyectos', async () => {

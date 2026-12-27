@@ -1,0 +1,34 @@
+# rag-enchufable en un servidor. Las claves van en el .env de esta misma carpeta, fuera del repo.
+services:
+  rag:
+    image: ghcr.io/jmrodev/rag-enchufable:${RAG_TAG:-latest}
+    container_name: rag-enchufable
+    restart: unless-stopped
+    ports:
+      - "${RAG_PORT:-8083}:8000"
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8000"
+      NODE_OPTIONS: --max-old-space-size=160
+      SQLITE_DB_PATH: /app/data/rag.db
+      API_KEYS: ${API_KEYS:?falta API_KEYS en .env}
+    volumes:
+      - rag-datos:/app/data
+    # Para usar un Ollama instalado en el servidor: OLLAMA_URL=http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  rag-datos:

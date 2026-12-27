@@ -11,6 +11,7 @@ import {
   AskRequestSchema
 } from './schemas.js';
 import { ApiKeys } from './auth.js';
+import { DEMO_PAGE, DEMO_PAGE_HEADERS } from './demo-page.js';
 import { knowledgeService } from './services/knowledge.js';
 import { aiService } from './services/ai.js';
 import type { AIAnalysisResult, InferenceUnavailable } from './services/ai.js';
@@ -19,7 +20,7 @@ import { metricsService } from './services/metrics.js';
 const startTime = Date.now();
 
 /** Endpoints accesibles sin clave aunque API_KEYS esté configurado. */
-const PUBLIC_PATHS = new Set(['/health']);
+const PUBLIC_PATHS = new Set(['/health', '/probar']);
 
 function apiKeyFrom(headers: Record<string, unknown>): string | undefined {
   const bearer = /^Bearer (.+)$/i.exec(String(headers.authorization || ''))?.[1];
@@ -103,6 +104,9 @@ export function buildApp() {
       uptime: Math.floor((Date.now() - startTime) / 1000)
     };
   });
+
+  // Página para probar el servicio a mano. No contiene claves ni datos.
+  app.get('/probar', async (_request, reply) => reply.headers(DEMO_PAGE_HEADERS).send(DEMO_PAGE));
 
   // GET /metrics (Observabilidad & Producción - US-007)
   app.get('/metrics', async () => {

@@ -39,6 +39,8 @@ Para usar Ollama desde el contenedor, `OLLAMA_URL` tiene que apuntar a la máqui
 
 ## Uso
 
+Para probarlo sin programar, abrí `http://localhost:8000/probar` en el navegador. Desde tu código:
+
 Cargar un documento (si ya existe, lo reemplaza):
 
 ```bash
@@ -107,6 +109,7 @@ Llamalo desde tu servidor. Si lo llamás desde el navegador, cualquiera puede ve
 | `POST /api/v1/knowledge/search` | Devuelve los fragmentos relacionados, sin IA generativa |
 | `POST /api/v1/ask` | Responde una pregunta con fuentes |
 | `POST /api/v1/inbound-message` | Clasifica un mensaje entrante y sugiere una respuesta |
+| `GET /probar` | Página para cargar documentos y preguntar desde el navegador |
 | `GET /health` y `GET /metrics` | Estado y consumo |
 
 `/ask` acepta además `instructions` (rol y tono), `conversationHistory` (para repreguntas), `noAnswerReply` (qué decir si no encuentra) y `limit` (cuántos fragmentos usar). `/api/v1/patient-message` sigue funcionando como alias de `inbound-message`.
@@ -139,6 +142,10 @@ Cada clave accede solo a los proyectos que lista. **Sin `API_KEYS`, el servicio 
 | `RATE_LIMIT_MAX` | `120` | Pedidos por minuto y por IP |
 
 `.env.example` ya trae valores para empezar.
+
+## Despliegue automático
+
+Cada cambio en `main` publica una imagen para ARM64 y x86, y el servidor la toma solo. La instalación está en [`deploy/README.md`](deploy/README.md).
 
 ## Límites
 

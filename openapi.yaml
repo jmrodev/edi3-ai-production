@@ -71,6 +71,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /probar:
+    get:
+      summary: Página para probar el servicio desde el navegador
+      security: []
+      responses:
+        '200':
+          description: Página HTML
+          content:
+            text/html:
+              schema:
+                type: string
+
   /api/v1/knowledge/search:
     post:
       summary: Buscar fragmentos relacionados con una consulta
