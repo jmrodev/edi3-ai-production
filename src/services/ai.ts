@@ -134,7 +134,7 @@ const MODEL_TIMEOUT_MS = 20000;
 export class AIService {
   private geminiClient: GoogleGenAI | null = null;
   private geminiModels = Array.from(new Set([
-    process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'
+    process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'
   ]));
   private ollamaUrl = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
   private ollamaModel = process.env.OLLAMA_MODEL || 'qwen2.5:3b';
