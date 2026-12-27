@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { knowledgeService, type SearchResult } from './knowledge.js';
@@ -130,6 +131,9 @@ Responde ÚNICAMENTE un objeto JSON válido con este esquema exacto:
 }
 
 const MODEL_TIMEOUT_MS = 20000;
+/** Cupo por minuto agotado o modelo saturado: suele pasar solo. */
+const BUSY_STATUS = new Set([429, 500, 503]);
+const RETRY_DELAY_MS = Number(process.env.MODEL_RETRY_DELAY_MS) || 2000;
 
 export class AIService {
   private geminiClient: GoogleGenAI | null = null;
@@ -253,17 +257,25 @@ export class AIService {
       { name: `ollama-${this.ollamaModel}`, call: () => this.callOllama(prompt, instruction) }
     ];
 
-    for (const engine of engines) {
-      try {
-        // La salida del modelo es untrusted input: se valida antes de usarla
-        const data = schema.parse(JSON.parse(await engine.call()));
-        return { data, engineUsed: engine.name };
-      } catch (err: any) {
-        const reason = err instanceof z.ZodError
-          ? `salida inválida (${err.issues.map(i => i.path.join('.')).join(', ')})`
-          : err.message;
-        console.warn(`[rag] Falló ${engine.name}: ${reason}`);
+    // Si algún motor estaba saturado, vale la pena esperar un momento y probar una vez más solo con esos.
+    let pending = engines;
+    for (let round = 0; round < 2 && pending.length > 0; round++) {
+      if (round > 0) await sleep(RETRY_DELAY_MS);
+      const busy: typeof engines = [];
+      for (const engine of pending) {
+        try {
+          // La salida del modelo es untrusted input: se valida antes de usarla
+          const data = schema.parse(JSON.parse(await engine.call()));
+          return { data, engineUsed: engine.name };
+        } catch (err: any) {
+          if (BUSY_STATUS.has(err.status)) busy.push(engine);
+          const reason = err instanceof z.ZodError
+            ? `salida inválida (${err.issues.map(i => i.path.join('.')).join(', ')})`
+            : err.message;
+          console.warn(`[rag] Falló ${engine.name}: ${reason}`);
+        }
       }
+      pending = busy;
     }
     return null;
   }
