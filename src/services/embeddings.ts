@@ -1,0 +1,117 @@
+import { GoogleGenAI } from '@google/genai';
+
+export type EmbeddingPurpose = 'query' | 'document';
+
+export interface EmbeddingInput {
+  text: string;
+  title?: string;
+}
+
+export interface EmbeddingProvider {
+  /** Identifica el espacio vectorial: solo se comparan vectores del mismo modelo. */
+  readonly model: string;
+  embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose): Promise<Float32Array[]>;
+}
+
+const TIMEOUT_MS = 20000;
+const BATCH_SIZE = 50;
+
+/** Formato de recuperación que documentan gemini-embedding-2 y embeddinggemma. */
+function withTaskPrefix(input: EmbeddingInput, purpose: EmbeddingPurpose): string {
+  return purpose === 'query'
+    ? `task: search result | query: ${input.text}`
+    : `title: ${input.title || 'none'} | text: ${input.text}`;
+}
+
+/** Normaliza a longitud 1 para que el producto punto sea la similitud coseno. */
+function toUnitVector(values: number[] | undefined): Float32Array {
+  if (!values || values.length === 0) throw new Error('El motor devolvió un vector vacío');
+  const norm = Math.hypot(...values);
+  if (!Number.isFinite(norm) || norm === 0) throw new Error('El motor devolvió un vector inválido');
+  return Float32Array.from(values, v => v / norm);
+}
+
+async function embedInBatches(
+  texts: string[],
+  embedBatch: (batch: string[]) => Promise<(number[] | undefined)[]>
+): Promise<Float32Array[]> {
+  const vectors: Float32Array[] = [];
+  for (let i = 0; i < texts.length; i += BATCH_SIZE) {
+    const batch = texts.slice(i, i + BATCH_SIZE);
+    const result = await embedBatch(batch);
+    if (result.length !== batch.length) {
+      throw new Error(`Se pidieron ${batch.length} vectores y llegaron ${result.length}`);
+    }
+    vectors.push(...result.map(toUnitVector));
+  }
+  return vectors;
+}
+
+class GeminiEmbeddings implements EmbeddingProvider {
+  readonly model = 'gemini-embedding-2';
+  private client: GoogleGenAI;
+
+  constructor(apiKey: string) {
+    this.client = new GoogleGenAI({ apiKey, httpOptions: { timeout: TIMEOUT_MS } });
+  }
+
+  embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose) {
+    return embedInBatches(inputs.map(i => withTaskPrefix(i, purpose)), async batch => {
+      const response = await this.client.models.embedContent({
+        model: this.model,
+        // Un Content por texto: con strings sueltos este modelo devuelve un único vector agregado.
+        contents: batch.map(text => ({ parts: [{ text }] })),
+        config: { outputDimensionality: 768 }
+      });
+      return (response.embeddings || []).map(e => e.values);
+    });
+  }
+}
+
+class OllamaEmbeddings implements EmbeddingProvider {
+  readonly model: string;
+
+  constructor(private url: string, model: string) {
+    this.model = model;
+  }
+
+  embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose) {
+    const texts = this.model.startsWith('embeddinggemma')
+      ? inputs.map(i => withTaskPrefix(i, purpose))
+      : inputs.map(i => (i.title ? `${i.title}\n${i.text}` : i.text));
+
+    return embedInBatches(texts, async batch => {
+      const response = await fetch(`${this.url}/api/embed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        body: JSON.stringify({ model: this.model, input: batch })
+      });
+      if (!response.ok) throw new Error(`Ollama respondió ${response.status}`);
+      const data = await response.json() as { embeddings?: number[][] };
+      return data.embeddings || [];
+    });
+  }
+}
+
+/**
+ * EMBEDDINGS_PROVIDER: gemini | ollama | none.
+ * Sin definir: gemini si hay GEMINI_API_KEY; si no, solo búsqueda por palabras.
+ */
+export function createEmbeddingProvider(env: NodeJS.ProcessEnv = process.env): EmbeddingProvider | null {
+  const provider = env.EMBEDDINGS_PROVIDER || (env.GEMINI_API_KEY ? 'gemini' : 'none');
+  switch (provider) {
+    case 'none':
+      return null;
+    case 'gemini':
+      if (!env.GEMINI_API_KEY) throw new Error('EMBEDDINGS_PROVIDER=gemini requiere GEMINI_API_KEY');
+      return new GeminiEmbeddings(env.GEMINI_API_KEY);
+    case 'ollama':
+      return new OllamaEmbeddings(
+        env.OLLAMA_URL || 'http://127.0.0.1:11434',
+        env.OLLAMA_EMBEDDING_MODEL || 'embeddinggemma'
+      );
+    default:
+      throw new Error(`EMBEDDINGS_PROVIDER inválido: ${provider}`);
+  }
+}

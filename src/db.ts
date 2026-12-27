@@ -1,21 +1,50 @@
 import Database from 'better-sqlite3';
-import path from 'path';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 
-export interface DocumentChunk {
-  id?: number;
-  tenantId: string;
+export interface RetrievedChunk {
+  chunkId: number;
   documentId: string;
   title: string;
   chunkIndex: number;
   content: string;
-  embeddingJson?: string;
-  createdAt?: string;
+}
+
+export interface DocumentSummary {
+  documentId: string;
+  title: string;
+  chunks: number;
+  updatedAt: string;
+}
+
+const STOPWORDS = new Set((
+  'a al algo ante asi aun cada como con contra cual cuales cuando cuanto cuanta cuantos cuantas de del desde donde dos e el ella ellos ' +
+  'en entre era es esa ese eso esta estan estar este esto fue ha hace hacer hacia han hasta hay la las le les lo los mas me mi mis muy ' +
+  'ni no nos o otra otro para pero por porque puede puedo que quien se sea ser si sin sobre son su sus te tengo tiene toda todo tu un una uno y ya yo ' +
+  'an and are at be by can do does for from how i in is it my of on or the this to was what when where which who why will with you your'
+).split(' '));
+
+const CHUNK_COLUMNS = `
+  c.id AS chunkId, c.document_id AS documentId, d.title AS title,
+  c.chunk_index AS chunkIndex, c.content AS content`;
+
+/** Convierte texto libre en una consulta FTS5 segura: nada del usuario se interpreta como sintaxis. */
+export function toFtsQuery(text: string): string {
+  const words = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const terms = new Set(
+    words
+      .filter(word => word.length > 1 && !STOPWORDS.has(word))
+      // Plural simple + prefijo: "turnos" encuentra "turno" y viceversa.
+      .map(word => (word.length > 3 ? `"${word.replace(/(es|s)$/, '')}"*` : `"${word}"`))
+  );
+  return [...terms].slice(0, 50).join(' OR ');
 }
 
 export class VectorDatabase {
   private db: Database.Database;
 
   constructor(dbPath: string = ':memory:') {
+    if (dbPath !== ':memory:') mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
     this.db = new Database(dbPath);
     this.init();
   }
@@ -49,10 +78,44 @@ export class VectorDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_chunks_tenant ON knowledge_chunks(tenant_id);
+
+      CREATE TABLE IF NOT EXISTS knowledge_embeddings (
+        chunk_id INTEGER PRIMARY KEY REFERENCES knowledge_chunks(id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        vector BLOB NOT NULL
+      );
+
+      -- Índice de palabras, sin distinguir tildes. rowid = knowledge_chunks.id
+      CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+        title, content, tokenize = 'unicode61 remove_diacritics 2'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS knowledge_chunks_fts_insert AFTER INSERT ON knowledge_chunks BEGIN
+        INSERT INTO knowledge_fts(rowid, title, content)
+        SELECT new.id, d.title, new.content FROM knowledge_documents d
+        WHERE d.tenant_id = new.tenant_id AND d.document_id = new.document_id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS knowledge_chunks_fts_delete AFTER DELETE ON knowledge_chunks BEGIN
+        DELETE FROM knowledge_fts WHERE rowid = old.id;
+      END;
+
+      -- Bases creadas antes de este índice: se completa lo que falte.
+      INSERT INTO knowledge_fts(rowid, title, content)
+      SELECT c.id, d.title, c.content FROM knowledge_chunks c
+      JOIN knowledge_documents d ON d.tenant_id = c.tenant_id AND d.document_id = c.document_id
+      WHERE c.id NOT IN (SELECT rowid FROM knowledge_fts);
     `);
   }
 
-  public upsertDocument(tenantId: string, documentId: string, title: string, content: string): number {
+  public upsertDocument(
+    tenantId: string,
+    documentId: string,
+    title: string,
+    content: string,
+    chunks: string[],
+    embeddings?: { model: string; vectors: Float32Array[] }
+  ): void {
     const upsertDoc = this.db.prepare(`
       INSERT INTO knowledge_documents (tenant_id, document_id, title, content)
       VALUES (?, ?, ?, ?)
@@ -61,60 +124,90 @@ export class VectorDatabase {
         content = excluded.content,
         created_at = CURRENT_TIMESTAMP
     `);
+    const deleteOldChunks = this.db.prepare(
+      'DELETE FROM knowledge_chunks WHERE tenant_id = ? AND document_id = ?'
+    );
+    const insertChunk = this.db.prepare(
+      'INSERT INTO knowledge_chunks (tenant_id, document_id, chunk_index, content) VALUES (?, ?, ?, ?)'
+    );
+    const insertVector = this.db.prepare(
+      'INSERT INTO knowledge_embeddings (chunk_id, model, vector) VALUES (?, ?, ?)'
+    );
 
-    const deleteOldChunks = this.db.prepare(`
-      DELETE FROM knowledge_chunks WHERE tenant_id = ? AND document_id = ?
-    `);
-
-    const insertChunk = this.db.prepare(`
-      INSERT INTO knowledge_chunks (tenant_id, document_id, chunk_index, content)
-      VALUES (?, ?, ?, ?)
-    `);
-
-    // Chunking KISS con límite seguro (aprox 1000 chars por chunk, solapamiento de 100 chars)
-    const chunks = this.createChunks(content, 1000, 100);
-
-    const transaction = this.db.transaction(() => {
+    this.db.transaction(() => {
       upsertDoc.run(tenantId, documentId, title, content);
       deleteOldChunks.run(tenantId, documentId);
-
-      chunks.forEach((chunkContent, index) => {
-        insertChunk.run(tenantId, documentId, index, chunkContent);
+      chunks.forEach((chunk, index) => {
+        const { lastInsertRowid } = insertChunk.run(tenantId, documentId, index, chunk);
+        const vector = embeddings?.vectors[index];
+        if (embeddings && vector) {
+          insertVector.run(lastInsertRowid, embeddings.model, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength));
+        }
       });
-    });
-
-    transaction();
-    return chunks.length;
+    })();
   }
 
-  public searchKnowledge(tenantId: string, query: string, limit: number = 3): DocumentChunk[] {
-    // Filtro relacional estricto obligatorio por tenantId (Invariante Linus + OWASP LLM)
-    const stmt = this.db.prepare(`
-      SELECT c.tenant_id as tenantId, c.document_id as documentId, d.title as title,
-             c.chunk_index as chunkIndex, c.content as content
-      FROM knowledge_chunks c
-      JOIN knowledge_documents d ON c.tenant_id = d.tenant_id AND c.document_id = d.document_id
-      WHERE c.tenant_id = ?
+  /** Búsqueda por palabras (BM25). Filtro por tenant obligatorio en la query. */
+  public searchByKeywords(tenantId: string, query: string, limit: number): RetrievedChunk[] {
+    const ftsQuery = toFtsQuery(query);
+    if (!ftsQuery) return [];
+    return this.db.prepare(`
+      SELECT ${CHUNK_COLUMNS}
+      FROM knowledge_fts f
+      JOIN knowledge_chunks c ON c.id = f.rowid
+      JOIN knowledge_documents d ON d.tenant_id = c.tenant_id AND d.document_id = c.document_id
+      WHERE knowledge_fts MATCH ? AND c.tenant_id = ?
+      ORDER BY bm25(knowledge_fts, 2.0, 1.0)
       LIMIT ?
-    `);
-
-    const rows = stmt.all(tenantId, limit) as DocumentChunk[];
-    return rows;
+    `).all(ftsQuery, tenantId, limit) as RetrievedChunk[];
   }
 
-  private createChunks(text: string, chunkSize: number, overlap: number): string[] {
-    if (text.length <= chunkSize) {
-      return [text];
+  /**
+   * Búsqueda por significado: recorre los vectores del tenant. Es exacta y alcanza
+   * para miles de fragmentos por proyecto; más que eso pide un índice vectorial.
+   */
+  public searchByVector(tenantId: string, model: string, query: Float32Array, limit: number): RetrievedChunk[] {
+    const rows = this.db.prepare(`
+      SELECT e.chunk_id AS chunkId, e.vector AS vector
+      FROM knowledge_embeddings e
+      JOIN knowledge_chunks c ON c.id = e.chunk_id
+      WHERE c.tenant_id = ? AND e.model = ?
+    `).iterate(tenantId, model) as IterableIterator<{ chunkId: number; vector: Buffer }>;
+
+    const scored: { chunkId: number; similarity: number }[] = [];
+    for (const { chunkId, vector } of rows) {
+      if (vector.byteLength !== query.byteLength) continue;
+      let similarity = 0;
+      for (let i = 0; i < query.length; i++) similarity += query[i]! * vector.readFloatLE(i * 4);
+      scored.push({ chunkId, similarity });
     }
-    const chunks: string[] = [];
-    let start = 0;
-    while (start < text.length) {
-      const end = Math.min(start + chunkSize, text.length);
-      chunks.push(text.slice(start, end));
-      if (end === text.length) break;
-      start += chunkSize - overlap;
-    }
-    return chunks;
+    scored.sort((a, b) => b.similarity - a.similarity);
+
+    const load = this.db.prepare(`
+      SELECT ${CHUNK_COLUMNS}
+      FROM knowledge_chunks c
+      JOIN knowledge_documents d ON d.tenant_id = c.tenant_id AND d.document_id = c.document_id
+      WHERE c.id = ? AND c.tenant_id = ?
+    `);
+    return scored.slice(0, limit).map(s => load.get(s.chunkId, tenantId) as RetrievedChunk);
+  }
+
+  public listDocuments(tenantId: string): DocumentSummary[] {
+    return this.db.prepare(`
+      SELECT d.document_id AS documentId, d.title AS title, COUNT(c.id) AS chunks,
+             strftime('%Y-%m-%dT%H:%M:%SZ', d.created_at) AS updatedAt
+      FROM knowledge_documents d
+      LEFT JOIN knowledge_chunks c ON c.tenant_id = d.tenant_id AND c.document_id = d.document_id
+      WHERE d.tenant_id = ?
+      GROUP BY d.id
+      ORDER BY d.document_id
+    `).all(tenantId) as DocumentSummary[];
+  }
+
+  public deleteDocument(tenantId: string, documentId: string): boolean {
+    return this.db.prepare(
+      'DELETE FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?'
+    ).run(tenantId, documentId).changes > 0;
   }
 
   public close() {
@@ -122,5 +215,5 @@ export class VectorDatabase {
   }
 }
 
-// Instancia singleton compartida en memoria para tests y ejecución local
+// Instancia compartida. Sin SQLITE_DB_PATH los documentos viven en memoria.
 export const dbInstance = new VectorDatabase(process.env.SQLITE_DB_PATH || ':memory:');
