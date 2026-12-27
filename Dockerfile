@@ -22,6 +22,8 @@ RUN pnpm install --frozen-lockfile --prod
 
 COPY --from=builder /app/dist ./dist
 
+LABEL app=rag-enchufable
+
 ENV PORT=8000
 ENV HOST=0.0.0.0
 ENV NODE_ENV=production

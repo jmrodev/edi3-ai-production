@@ -33,7 +33,8 @@ if RAG_TAG=latest docker compose up -d --pull never && healthy; then
   rm -f .failed-image
   # Se marca apenas se comprueba que anda: es la que se usa para volver atrás.
   docker tag "$IMAGE:latest" "$IMAGE:stable"
-  docker image prune -f > /dev/null
+  # Solo versiones viejas de este servicio: en el servidor hay imágenes de otros proyectos
+  docker image prune -f --filter label=app=rag-enchufable > /dev/null
   log "Listo"
   exit 0
 fi
