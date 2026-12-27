@@ -1,0 +1,161 @@
+# rag-enchufable
+
+RAG genérico por HTTP: le cargás documentos, le hacés preguntas y responde citando de dónde sacó cada cosa. Se conecta a cualquier proyecto, en cualquier lenguaje: una web, una app, un bot de WhatsApp, un panel interno.
+
+## Cómo funciona
+
+1. **Cargás documentos** en texto. El servicio los parte en fragmentos y los indexa.
+2. **Llega una pregunta.** Busca los fragmentos relacionados de dos maneras y combina los resultados: por palabras (sin importar tildes ni plurales) y por significado ("precio" encuentra "arancel").
+3. **La IA redacta la respuesta** solo con esos fragmentos. Si no alcanzan, contesta que no encontró la información.
+
+Cada proyecto se identifica con un `tenantId` y sus documentos quedan separados de los demás.
+
+## Instalación
+
+Necesitás Node 22 y [pnpm](https://pnpm.io).
+
+```bash
+pnpm install
+cp .env.example .env
+pnpm dev
+```
+
+Queda escuchando en `http://127.0.0.1:8000`. En `.env` configurá al menos un motor de IA:
+
+- **Gemini:** completá `GEMINI_API_KEY`. Activa también la búsqueda por significado. Los documentos y las preguntas se envían a Google.
+- **Ollama, sin salir de tu máquina:** dejá vacía la clave de Gemini, poné `EMBEDDINGS_PROVIDER=ollama` y descargá los modelos con `ollama pull qwen2.5:3b` y `ollama pull embeddinggemma`.
+
+Sin ningún motor, la carga y la búsqueda por palabras funcionan igual; `/ask` avisa que no hay IA disponible.
+
+### Con Docker
+
+```bash
+docker build -t rag-enchufable .
+docker run -d -p 127.0.0.1:8000:8000 -v rag-datos:/app/data --env-file .env \
+  -e HOST=0.0.0.0 -e SQLITE_DB_PATH=/app/data/rag.db rag-enchufable
+```
+
+Para usar Ollama desde el contenedor, `OLLAMA_URL` tiene que apuntar a la máquina anfitriona, no a `127.0.0.1`.
+
+## Uso
+
+Cargar un documento (si ya existe, lo reemplaza):
+
+```bash
+curl -X POST http://localhost:8000/api/v1/knowledge/documents \
+  -H 'Content-Type: application/json' -H 'x-api-key: TU_CLAVE' \
+  -d '{
+    "tenantId": "mi-tienda",
+    "documentId": "devoluciones",
+    "title": "Cambios y devoluciones",
+    "content": "Se aceptan cambios dentro de los 30 días con el ticket."
+  }'
+```
+
+Preguntar:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/ask \
+  -H 'Content-Type: application/json' -H 'x-api-key: TU_CLAVE' \
+  -d '{ "tenantId": "mi-tienda", "question": "¿Hasta cuándo puedo cambiar algo?" }'
+```
+
+```json
+{
+  "answer": "Podés cambiarlo dentro de los 30 días, con el ticket.",
+  "found": true,
+  "sources": [
+    {
+      "documentId": "devoluciones",
+      "title": "Cambios y devoluciones",
+      "chunkIndex": 0,
+      "content": "Se aceptan cambios dentro de los 30 días con el ticket."
+    }
+  ],
+  "latencyMs": 900,
+  "engineUsed": "gemini-3.5-flash-lite"
+}
+```
+
+### Desde tu proyecto
+
+No hace falta instalar ninguna librería:
+
+```js
+async function preguntar(question) {
+  const res = await fetch(`${process.env.RAG_URL}/api/v1/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.RAG_API_KEY },
+    body: JSON.stringify({ tenantId: 'mi-tienda', question })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message);
+  if (data.ok === false) return 'El asistente no está disponible en este momento.';
+  return data.answer;
+}
+```
+
+Llamalo desde tu servidor. Si lo llamás desde el navegador, cualquiera puede ver la clave.
+
+### Endpoints
+
+| Método y ruta | Qué hace |
+| --- | --- |
+| `POST /api/v1/knowledge/documents` | Carga o reemplaza un documento |
+| `GET /api/v1/knowledge/documents?tenantId=` | Lista los documentos de un proyecto |
+| `DELETE /api/v1/knowledge/documents/{documentId}?tenantId=` | Borra un documento |
+| `POST /api/v1/knowledge/search` | Devuelve los fragmentos relacionados, sin IA generativa |
+| `POST /api/v1/ask` | Responde una pregunta con fuentes |
+| `POST /api/v1/inbound-message` | Clasifica un mensaje entrante y sugiere una respuesta |
+| `GET /health` y `GET /metrics` | Estado y consumo |
+
+`/ask` acepta además `instructions` (rol y tono), `conversationHistory` (para repreguntas), `noAnswerReply` (qué decir si no encuentra) y `limit` (cuántos fragmentos usar). `/api/v1/patient-message` sigue funcionando como alias de `inbound-message`.
+
+El detalle de cada campo está en [`openapi.yaml`](openapi.yaml).
+
+## Claves por proyecto
+
+En `.env`:
+
+```
+API_KEYS=clave-de-la-tienda:mi-tienda,clave-del-blog:blog|blog-pruebas,clave-maestra:*
+```
+
+Cada clave accede solo a los proyectos que lista. **Sin `API_KEYS`, el servicio queda abierto** a cualquiera que llegue a él: no lo publiques en internet así.
+
+## Configuración
+
+| Variable | Por defecto | Para qué |
+| --- | --- | --- |
+| `PORT`, `HOST` | `8000`, `0.0.0.0` | Dónde escucha |
+| `SQLITE_DB_PATH` | en memoria | Archivo de la base. Sin esto, los documentos se pierden al reiniciar |
+| `API_KEYS` | vacío | Claves y sus proyectos |
+| `GEMINI_API_KEY` | vacío | Activa Gemini |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Primer modelo de Gemini que se prueba |
+| `OLLAMA_URL` | `http://127.0.0.1:11434` | Dónde está Ollama |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Modelo que redacta con Ollama |
+| `EMBEDDINGS_PROVIDER` | `gemini` si hay clave, si no `none` | Búsqueda por significado: `gemini`, `ollama` o `none` |
+| `OLLAMA_EMBEDDING_MODEL` | `embeddinggemma` | Modelo de búsqueda con Ollama |
+| `RATE_LIMIT_MAX` | `120` | Pedidos por minuto y por IP |
+
+`.env.example` ya trae valores para empezar.
+
+## Límites
+
+- Recibe texto, no archivos: un PDF o un Word hay que convertirlo antes.
+- Cada documento admite hasta 50.000 caracteres. Los más largos van en partes, con distinto `documentId`.
+- Está pensado para miles de fragmentos por proyecto. Para millones conviene una base vectorial dedicada.
+- Si cambiás el motor de búsqueda por significado, volvé a cargar los documentos. Hasta entonces se encuentran solo por palabras.
+
+## Desarrollo
+
+```bash
+pnpm typecheck
+pnpm test
+```
+
+Los tests usan un Ollama simulado ([`tests/support/fake-ollama.mjs`](tests/support/fake-ollama.mjs)): comprueban el servicio, no la calidad de las respuestas de un modelo real. Los contratos HTTP están en `tests/*.hurl`.
+
+## Origen
+
+Nació como proyecto integrador de Inteligencia Artificial de EDI 3 (TECDA). Los apuntes y las historias de usuario están en [`docs/`](docs/).

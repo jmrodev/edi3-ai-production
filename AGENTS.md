@@ -1,6 +1,6 @@
-# Reglas de Gobernanza Chelo-Harness (Spec-First) - edi3-ai-production
+# Reglas de Gobernanza Chelo-Harness (Spec-First) - rag-enchufable
 
-Este repositorio implementa el proyecto integrador de Inteligencia Artificial para EDI 3 (TECDA 3º año), cubriendo:
+Este repositorio es un RAG genérico por HTTP para incorporar a cualquier proyecto. Nació como el proyecto integrador de Inteligencia Artificial para EDI 3 (TECDA 3º año), cubriendo:
 1. **Prompt Engineering & Structured Outputs:** Clasificación y extracción tipada en esquemas estrictos (Zod).
 2. **Function Calling & Tool Use:** Consumo de herramientas seguras tipadas en lugar de texto libre del LLM.
 3. **RAG & Embeddings:** Ingestión dinámica de normativas por API sin hardcodear archivos, chunking y recuperación bajo aislamiento multitenant.
@@ -111,7 +111,7 @@ flowchart TD
 - **Validación en la frontera:** Middleware Zod `.strict()` descartando cualquier payload malformado antes de invocar el LLM.
 - **Function Calling / Tools:** La IA no responde texto libre; solicita solo las herramientas que el cliente declara en `systemConfig.availableTools` (ej. `getDoctorSchedule`, `getDoctorAvailability`) y el backend las ejecuta.
 - **Contexto Vivo:** Consume el contexto genérico `businessContext` provisto por el cliente (institución, médicos, aranceles, normativa) en vez de quemar datos de dominio o prompts fijos.
-- **RAG Dinámico por API:** Almacenamiento vectorial en SQLite (`sqlite-vec`) filtrado estrictamente por `tenantId`.
+- **RAG Dinámico por API:** Índice de palabras (FTS5) y vectores en SQLite, filtrados estrictamente por `tenantId`.
 - **`run-workflow` & `swarm` / `swarm_monitor`:** Si una tarea requiere paralelismo de subagentes (ej. indexación masiva o autorías separadas), se orquesta mediante el swarm coordinado.
 
 ### Fase 5: Auditoría Cuádruple en Paralelo y Quality Gate
