@@ -1,25 +1,33 @@
 import { createHash } from 'node:crypto';
 
 const ALL_TENANTS = '*';
+const READ_ONLY = 'leer=';
 const digest = (key: string) => createHash('sha256').update(key).digest('hex');
 
 /**
  * Claves de acceso por proyecto, desde API_KEYS:
- *   API_KEYS="clave1:proyecto-a|proyecto-b,clave2:*"
+ *   API_KEYS="clave1:proyecto-a|proyecto-b,clave2:*,clave3:leer=proyecto-a"
+ * Con "leer=" la clave busca y pregunta, pero no carga, cambia ni borra.
  * Se guardan y comparan como hash, para no depender del tiempo de comparación.
  */
 export class ApiKeys {
   private tenantsByKey = new Map<string, Set<string>>();
+  private readOnlyKeys = new Set<string>();
 
   constructor(config = '') {
     for (const entry of config.split(',').map(e => e.trim()).filter(Boolean)) {
       const separator = entry.lastIndexOf(':');
       const key = entry.slice(0, separator).trim();
-      const tenants = entry.slice(separator + 1).split('|').map(t => t.trim()).filter(Boolean);
-      if (separator < 1 || !key || tenants.length === 0) {
-        throw new Error('API_KEYS inválido. Formato: clave:proyecto1|proyecto2,otraClave:*');
+      const access = entry.slice(separator + 1).trim();
+      const readOnly = access.startsWith(READ_ONLY);
+      const tenants = access.slice(readOnly ? READ_ONLY.length : 0).split('|').map(t => t.trim()).filter(Boolean);
+      // Un permiso mal escrito ("lee=...") no puede pasar por nombre de proyecto.
+      const valid = !tenants.some(t => t.includes('='));
+      if (separator < 1 || !key || tenants.length === 0 || !valid) {
+        throw new Error('API_KEYS inválido. Formato: clave:proyecto1|proyecto2,otraClave:*,claveDeApp:leer=proyecto1');
       }
       this.tenantsByKey.set(digest(key), new Set(tenants));
+      if (readOnly) this.readOnlyKeys.add(digest(key));
     }
   }
 
@@ -30,6 +38,15 @@ export class ApiKeys {
   /** Proyectos habilitados para la clave, o undefined si la clave no existe. */
   tenantsFor(key: string | undefined): Set<string> | undefined {
     return key ? this.tenantsByKey.get(digest(key)) : undefined;
+  }
+
+  canWrite(key: string | undefined): boolean {
+    return !key || !this.readOnlyKeys.has(digest(key));
+  }
+
+  /** Proyectos nombrados en API_KEYS, aunque todavía no tengan documentos. */
+  get knownTenants(): string[] {
+    return [...new Set([...this.tenantsByKey.values()].flatMap(tenants => [...tenants]))].filter(t => t !== ALL_TENANTS);
   }
 
   static allows(tenants: Set<string>, tenantId: string): boolean {

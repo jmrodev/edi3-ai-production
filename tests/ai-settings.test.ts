@@ -62,7 +62,7 @@ describe('configuración de la IA por API', () => {
 
   it('dice qué proyectos ve cada clave', async () => {
     const me = async (key: string) => (await app.inject({ url: '/api/v1/me', headers: { 'x-api-key': key } })).json();
-    assert.deepEqual(await me('tienda'), { admin: false, projects: ['tienda'] });
+    assert.deepEqual(await me('tienda'), { admin: false, canWrite: true, projects: ['tienda'] });
     assert.equal((await me('maestra')).admin, true);
     assert.equal((await app.inject({ url: '/api/v1/me' })).statusCode, 401);
   });
