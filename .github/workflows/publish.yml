@@ -43,6 +43,25 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - run: pnpm install --frozen-lockfile && pnpm typecheck && pnpm test
 
+      # Un servidor usa un Celeron 430: si algo de la imagen pide un procesador más nuevo, no se publica.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: rag-prueba
+          cache-from: type=gha
+      - name: Probar la imagen en un procesador viejo emulado
+        run: |
+          sudo apt-get install -y qemu-user-static
+          docker run -d --name rag-prueba --network host --memory 512m \
+            -v "$(command -v qemu-x86_64-static):/qemu:ro" -v "$PWD/tests/support/old-cpu.sh:/old-cpu.sh:ro" \
+            -e GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:9099 -e GEMINI_API_KEY=clave-de-prueba -e 'API_KEYS=prueba:*' \
+            --entrypoint /old-cpu.sh rag-prueba
+          node tests/support/smoke.mjs http://127.0.0.1:8000 prueba || { docker logs rag-prueba; exit 1; }
+          docker rm -f rag-prueba
+
       - uses: docker/build-push-action@v6
         with:
           context: .

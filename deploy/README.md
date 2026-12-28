@@ -7,7 +7,7 @@ En los dos casos la imagen es la misma, para x86 y ARM64. Para cualquiera de los
 
 ## Con Podman
 
-Hace falta Podman 4.4 o más nuevo. Corre sin root y usa hasta 512 MB de memoria. Entrá a la PC con tu usuario (directo o por `ssh`), no con `su` ni como root.
+Hace falta Podman 4.4 o más nuevo y un procesador de 64 bits; anda también en los viejos, como un Celeron 430. Corre sin root y usa hasta 512 MB de memoria. Entrá a la PC con tu usuario (directo o por `ssh`), no con `su` ni como root.
 
 En Debian, asegurate de tener lo que se usa abajo:
 
