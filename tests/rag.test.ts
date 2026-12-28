@@ -233,6 +233,28 @@ describe('piezas internas', () => {
     db.close();
   });
 
+  it('si Gemini se cuelga, la búsqueda responde por palabras en pocos segundos', async () => {
+    const http = await import('node:http');
+    const server = http.createServer(req => req.resume()); // Nunca responde.
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    process.env.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const db = new modules.db.VectorDatabase();
+    try {
+      db.upsertDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.', ['Abre a las nueve.']);
+      const service = new modules.knowledge.KnowledgeService(db, modules.embeddings.createEmbeddingProvider({ GEMINI_API_KEY: 'prueba' }));
+      const start = Date.now();
+      const { results, searchMode } = await service.search('t1', 'horario', 4);
+      assert.ok(Date.now() - start < 6000);
+      assert.equal(searchMode, 'keyword');
+      assert.equal(results[0].documentId, 'd1');
+    } finally {
+      delete process.env.GOOGLE_GEMINI_BASE_URL;
+      db.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it('Gemini recibe un texto por contenido y devuelve un vector para cada uno', async () => {
     const http = await import('node:http');
     let received: any;

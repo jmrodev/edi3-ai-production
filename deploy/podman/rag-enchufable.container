@@ -10,6 +10,7 @@ Image=ghcr.io/jmrodev/rag-enchufable:latest
 ContainerName=rag-enchufable
 # Solo desde esta PC. Para que lleguen otras máquinas de la red: PublishPort=8083:8000
 PublishPort=127.0.0.1:8083:8000
+# Para una app que corre en otro contenedor de este mismo usuario, la red de esa app: Network=NOMBRE
 EnvironmentFile=%h/.config/rag-enchufable.env
 Environment=HOST=0.0.0.0 PORT=8000 SQLITE_DB_PATH=/app/data/rag.db NODE_OPTIONS=--max-old-space-size=256
 Volume=rag-datos:/app/data

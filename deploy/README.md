@@ -48,7 +48,18 @@ sudo apt install curl openssl uidmap passt dbus-user-session
 
    Después entrá en `http://localhost:8083/probar` con la primera clave de `API_KEYS`.
 
-Las apps instaladas directamente en esa PC usan `http://localhost:8083`. Para las que están en otra máquina o en un contenedor, cambiá `PublishPort` en el archivo del servicio.
+### Conectar una app
+
+| Dónde corre la app | Qué cambiar en el archivo del servicio | Dirección del RAG |
+| --- | --- | --- |
+| En la misma PC, sin contenedor | Nada | `http://localhost:8083` |
+| En otro contenedor de la misma PC | Agregar `Network=NOMBRE` debajo de `PublishPort` | `http://rag-enchufable:8000` |
+| En otra máquina | `PublishPort=8083:8000` | `http://IP-DE-LA-PC:8083` |
+
+Entre contenedores el puerto es `8000`, no `8083`. `NOMBRE` es la red de la app: se ve con `podman network ls`. Tiene que ser una red creada con `podman network create`, porque en la red por defecto los contenedores no se encuentran por nombre. Los dos contenedores tienen que ser del mismo usuario. Si esa red es `--internal` no tiene salida a internet y el RAG no llega a Gemini: agregá otra línea `Network=` con una red común.
+
+Después: `systemctl --user daemon-reload && systemctl --user restart rag-enchufable`.
+
 
 | Para | Comando |
 | --- | --- |
