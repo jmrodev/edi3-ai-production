@@ -10,6 +10,7 @@ import {
   SearchRequestSchema,
   AskRequestSchema
 } from './schemas.js';
+import { aiSettings, AiSettingsError, AiSettingsSchema } from './services/ai-settings.js';
 import { ApiKeys } from './auth.js';
 import { DEMO_PAGE, DEMO_PAGE_HEADERS } from './demo-page.js';
 import { knowledgeService } from './services/knowledge.js';
@@ -62,6 +63,17 @@ export function buildApp() {
 
   // Con API_KEYS configurado, cada clave solo accede a sus proyectos (tenantId)
   app.addHook('preHandler', async (request, reply) => {
+    // La configuración vale para todos los proyectos: pide una clave con '*', y sin API_KEYS no existe.
+    if ((request.routeOptions.url || '').startsWith('/api/v1/admin/')) {
+      const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
+      if (apiKeys.enabled && !tenants) {
+        return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Clave de API ausente o inválida.' });
+      }
+      if (!tenants?.has('*')) {
+        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Hace falta una clave con acceso a todos los proyectos.' });
+      }
+      return;
+    }
     if (!apiKeys.enabled || PUBLIC_PATHS.has(request.routeOptions.url || '')) return;
 
     const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
@@ -77,6 +89,9 @@ export function buildApp() {
   });
 
   app.setErrorHandler((error: any, request, reply) => {
+    if (error instanceof AiSettingsError) {
+      return reply.status(error.statusCode).send({ error: error.code, message: error.message });
+    }
     if (error.statusCode === 429) {
       return reply.status(429).send({
         error: 'TOO_MANY_REQUESTS',
@@ -112,6 +127,17 @@ export function buildApp() {
   app.get('/metrics', async () => {
     return metricsService.getMetrics();
   });
+
+  // Clave y modelo de Gemini. La clave entra, pero no vuelve a salir.
+  app.get('/api/v1/admin/ai', async () => aiSettings.describe());
+
+  app.put('/api/v1/admin/ai', async (request, reply) => {
+    const body = AiSettingsSchema.safeParse(request.body);
+    if (!body.success) return badRequest(reply, body.error);
+    return aiSettings.update(body.data);
+  });
+
+  app.delete('/api/v1/admin/ai', async () => aiSettings.reset());
 
   // Ingestión dinámica de RAG (Vector Database con aislamiento multitenant)
   app.post('/api/v1/knowledge/documents', async (request, reply) => {

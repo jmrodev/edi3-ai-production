@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { knowledgeService, type SearchResult } from './knowledge.js';
+import { aiSettings } from './ai-settings.js';
 import type { AskRequest, SystemConfig } from '../schemas.js';
 
 export interface AIAnalysisResult {
@@ -136,22 +137,25 @@ const BUSY_STATUS = new Set([429, 500, 503]);
 const RETRY_DELAY_MS = Number(process.env.MODEL_RETRY_DELAY_MS) || 2000;
 
 export class AIService {
-  private geminiClient: GoogleGenAI | null = null;
-  private geminiModels = Array.from(new Set([
-    process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'
-  ]));
+  private cachedClient: { apiKey: string; client: GoogleGenAI } | null = null;
   private ollamaUrl = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
   private ollamaModel = process.env.OLLAMA_MODEL || 'qwen2.5:3b';
 
-  constructor() {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
-      this.geminiClient = new GoogleGenAI({
+  /** La clave y el modelo se leen en cada pedido: pueden cambiar sin reiniciar. */
+  private get geminiClient(): GoogleGenAI | null {
+    const apiKey = aiSettings.apiKey;
+    if (!apiKey) return null;
+    if (this.cachedClient?.apiKey !== apiKey) {
+      this.cachedClient = {
         apiKey,
-        apiVersion: 'v1beta',
-        httpOptions: { timeout: MODEL_TIMEOUT_MS }
-      });
+        client: new GoogleGenAI({ apiKey, apiVersion: 'v1beta', httpOptions: { timeout: MODEL_TIMEOUT_MS } })
+      };
     }
+    return this.cachedClient.client;
+  }
+
+  private get geminiModels(): string[] {
+    return Array.from(new Set([aiSettings.model, 'gemini-3.1-flash-lite', 'gemini-3.8-flash']));
   }
 
   /** Responde una pregunta con los documentos del proyecto e informa qué fuentes usó. */

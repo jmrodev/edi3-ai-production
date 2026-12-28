@@ -83,6 +83,60 @@ paths:
               schema:
                 type: string
 
+  /api/v1/admin/ai:
+    get:
+      summary: Ver el modelo y si hay clave cargada
+      description: Los endpoints de administración piden una clave de API con acceso a todos los proyectos (`*`).
+      responses:
+        '200':
+          $ref: '#/components/responses/AiSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      summary: Cambiar la clave o el modelo de Gemini
+      description: La clave se comprueba contra Google antes de guardarla y nunca se devuelve.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                apiKey:
+                  type: string
+                  pattern: '^[A-Za-z0-9_.-]{20,200}$'
+                model:
+                  type: string
+                  pattern: '^[a-z0-9.-]{3,80}$'
+      responses:
+        '200':
+          $ref: '#/components/responses/AiSettings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '424':
+          description: No se pudo consultar al proveedor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Volver a la clave y el modelo del .env
+      responses:
+        '200':
+          $ref: '#/components/responses/AiSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /api/v1/knowledge/search:
     post:
       summary: Buscar fragmentos relacionados con una consulta
@@ -272,6 +326,36 @@ components:
       schema:
         $ref: '#/components/schemas/Id'
   responses:
+    AiSettings:
+      description: Configuración vigente, sin la clave
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [provider, model, keyConfigured, keyHint, keySource, models, problem]
+            properties:
+              provider:
+                type: string
+                enum: [gemini]
+              model:
+                type: string
+              keyConfigured:
+                type: boolean
+              keyHint:
+                type: string
+                nullable: true
+                description: Últimos 4 caracteres de la clave
+              keySource:
+                type: string
+                nullable: true
+                enum: [api, env, null]
+              models:
+                type: array
+                items:
+                  type: string
+              problem:
+                type: string
+                nullable: true
     BadRequest:
       description: Payload malformado o validación fallida
       content:
