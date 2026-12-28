@@ -320,6 +320,183 @@ describe('piezas internas', () => {
     }
   });
 
+  describe('documentos cargados mientras el motor no respondía', () => {
+    /** Motor de mentira que se puede apagar. Anota qué textos le pidieron. */
+    const setup = () => {
+      const engine = {
+        model: 'm1', down: true, asked: [] as string[],
+        async embed(inputs: { text: string }[]) {
+          if (engine.down) throw new Error('sin conexión');
+          engine.asked.push(...inputs.map(i => i.text));
+          return inputs.map(() => Float32Array.from([1, 0]));
+        }
+      };
+      const db = new modules.db.VectorDatabase();
+      const service = new modules.knowledge.KnowledgeService(db, engine);
+      const pending = (tenantId = 't1') => service.listDocuments(tenantId)
+        .filter((d: any) => d.semanticPending).map((d: any) => d.documentId);
+      const semantic = (tenantId = 't1') => db.searchByVector(tenantId, engine.model, Float32Array.from([1, 0]), 10)
+        .map((r: any) => r.documentId).sort();
+      return { engine, db, service, pending, semantic };
+    };
+
+    it('se completan solos cuando vuelve, sin volver a pedir lo que ya estaba', async () => {
+      const { engine, db, service, pending, semantic } = setup();
+      await service.indexDocument('t1', 'd1', 'Uno', 'Primer documento.');
+      await service.indexDocument('t2', 'd2', 'Dos', 'Segundo documento.');
+      assert.deepEqual([pending('t1'), pending('t2')], [['d1'], ['d2']]);
+
+      await service.completePending();
+      assert.deepEqual(pending(), ['d1']);
+
+      engine.down = false;
+      await service.completePending();
+      assert.deepEqual([pending('t1'), pending('t2')], [[], []]);
+      assert.deepEqual([semantic('t1'), semantic('t2')], [['d1'], ['d2']]);
+      assert.equal(engine.asked.length, 2);
+      await service.completePending();
+      assert.equal(engine.asked.length, 2);
+      db.close();
+    });
+
+    it('si el documento se corrige mientras se completa, no queda nada del texto viejo', async () => {
+      const { engine, db, service, pending, semantic } = setup();
+      await service.indexDocument('t1', 'd1', 'Uno', 'Texto viejo.');
+      const embed = engine.embed;
+      engine.embed = async inputs => {
+        engine.embed = embed;
+        await service.indexDocument('t1', 'd1', 'Uno', 'Texto nuevo.'); // el motor todavía falla
+        return inputs.map(() => Float32Array.from([1, 0]));
+      };
+      await service.completePending();
+      assert.deepEqual(semantic(), []);
+      assert.deepEqual(pending(), ['d1']);
+      db.close();
+    });
+
+    it('al cambiar de motor se completan con el nuevo', async () => {
+      const { engine, db, service, pending } = setup();
+      engine.down = false;
+      await service.indexDocument('t1', 'd1', 'Uno', 'Primer documento.');
+      engine.model = 'm2';
+      assert.deepEqual(pending(), ['d1']);
+      await service.completePending();
+      assert.deepEqual(pending(), []);
+      db.close();
+    });
+
+    it('sin motor configurado no hay nada pendiente', async () => {
+      const db = new modules.db.VectorDatabase();
+      for (const engine of [null, { model: 'm1', available: () => false, embed: async () => assert.fail('no se tiene que llamar') }]) {
+        const service = new modules.knowledge.KnowledgeService(db, engine);
+        await service.indexDocument('t1', 'd1', 'Uno', 'Primer documento.');
+        await service.completePending();
+        assert.equal(service.listDocuments('t1')[0].semanticPending, false);
+      }
+      db.close();
+    });
+  });
+
+  describe('Gemini con límite de uso (429)', () => {
+    const limit = (retryDelay?: string) => ({
+      status: 429,
+      body: { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded.', details: retryDelay
+        ? [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay }] : [] } }
+    });
+    /** Gemini simulado: contesta lo que haya en `script` y, cuando se acaba, responde bien. */
+    const withGemini = async (script: { status: number; body: object }[], test: (ctx: any) => Promise<void>) => {
+      const http = await import('node:http');
+      const requests: { at: number; texts: string[] }[] = [];
+      const server = http.createServer(async (req, res) => {
+        let raw = '';
+        for await (const part of req) raw += part;
+        const texts = JSON.parse(raw).requests.map((r: any) => r.content.parts[0].text);
+        requests.push({ at: Date.now(), texts });
+        const failure = script.shift();
+        res.writeHead(failure?.status ?? 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(failure?.body ?? { embeddings: texts.map(() => ({ values: [3, 4] })) }));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      process.env.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const db = new modules.db.VectorDatabase();
+      const service = new modules.knowledge.KnowledgeService(db, modules.embeddings.createEmbeddingProvider({ GEMINI_API_KEY: 'prueba' }));
+      service.backoffMs = 20;
+      const pending = () => service.listDocuments('t1').some((d: any) => d.semanticPending);
+      const until = async (done: () => boolean) => {
+        const deadline = Date.now() + 5000;
+        while (!done()) {
+          assert.ok(Date.now() < deadline, 'no se completó a tiempo');
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      };
+      try {
+        service.startCompleting();
+        await test({ service, requests, pending, until });
+      } finally {
+        service.stopCompleting();
+        delete process.env.GOOGLE_GEMINI_BASE_URL;
+        db.close();
+        server.closeAllConnections();
+        server.close();
+      }
+    };
+
+    it('espera lo que pide Google y el documento termina indexado por significado', () =>
+      withGemini([limit('0.6s')], async ({ service, requests, pending, until }) => {
+        assert.equal((await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.')).searchMode, 'keyword');
+        assert.ok(pending());
+        // Durante la espera no se le pide nada más: ni otra carga ni una búsqueda.
+        await service.indexDocument('t1', 'd2', 'Cuotas', 'Vencen el día diez.');
+        assert.equal((await service.search('t1', 'abre', 5)).searchMode, 'keyword');
+        assert.equal(requests.length, 1);
+
+        await until(() => !pending());
+        assert.ok(requests[1].at - requests[0].at >= 600, `esperó ${requests[1].at - requests[0].at} ms`);
+        const { results, searchMode } = await service.search('t1', 'abre', 5);
+        assert.equal(searchMode, 'hybrid');
+        assert.ok(results.find((r: any) => r.documentId === 'd1').matchedBy.includes('semantic'));
+      }));
+
+    it('si el límite sigue, cada vez espera más', () =>
+      withGemini([limit(), limit(), limit(), limit()], async ({ service, requests, pending, until }) => {
+        await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+        await until(() => !pending());
+        const waits = requests.slice(1).map((r: any, i: number) => r.at - requests[i].at);
+        assert.equal(waits.length, 4);
+        [20, 40, 80, 160].forEach((min, i) => assert.ok(waits[i] >= min, `${waits}`));
+      }));
+
+    it('un documento largo avanza por partes: no repite lo que ya entró', () =>
+      withGemini([limit('0.01s'), { status: 200, body: { embeddings: Array(50).fill({ values: [3, 4] }) } }, limit('0.01s')],
+        async ({ service, requests, pending, until }) => {
+          const content = Array.from({ length: 9000 }, (_, i) => `palabra${i}`).join(' ');
+          const { chunksIndexed } = await service.indexDocument('t1', 'd1', 'Largo', content);
+          assert.ok(chunksIndexed > 100);
+          await until(() => !pending());
+          const accepted = requests.filter((_: any, i: number) => i !== 0 && i !== 2).flatMap((r: any) => r.texts);
+          assert.equal(accepted.length, chunksIndexed);
+          assert.equal(new Set(accepted).size, chunksIndexed);
+        }));
+
+    it('un rechazo definitivo no se reintenta hasta cambiar la configuración', () =>
+      withGemini(Array(2).fill({ status: 400, body: { error: { code: 400, message: 'API key not valid.' } } }),
+        async ({ service, requests, pending, until }) => {
+          await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+          await new Promise(resolve => setTimeout(resolve, 300));
+          assert.ok(requests.length <= 2, `${requests.length} pedidos`);
+          assert.ok(pending());
+          service.retryNow();
+          await until(() => !pending());
+        }));
+
+    it('al cambiar la configuración no sigue esperando el límite de la clave anterior', () =>
+      withGemini([limit('3600s')], async ({ service, pending, until }) => {
+        await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+        service.retryNow();
+        await until(() => !pending());
+      }));
+  });
+
   it('Gemini recibe un texto por contenido y devuelve un vector para cada uno', async () => {
     const http = await import('node:http');
     let received: any;

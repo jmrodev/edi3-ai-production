@@ -27,6 +27,15 @@ export interface DocumentSummary {
   title: string;
   chunks: number;
   updatedAt: string;
+  /** true: por ahora se encuentra solo por palabras, y se completa solo. */
+  semanticPending: boolean;
+}
+
+export interface StoredDocument {
+  documentId: string;
+  title: string;
+  content: string;
+  updatedAt: string;
 }
 
 export interface DraftSummary {
@@ -290,16 +299,51 @@ export class VectorDatabase {
     }));
   }
 
-  public listDocuments(tenantId: string): DocumentSummary[] {
-    return this.db.prepare(`
+  /** `model` es el motor de búsqueda por significado en uso; null si no hay. */
+  public listDocuments(tenantId: string, model: string | null): DocumentSummary[] {
+    const rows = this.db.prepare(`
       SELECT d.document_id AS documentId, d.title AS title, COUNT(c.id) AS chunks,
-             strftime('%Y-%m-%dT%H:%M:%SZ', d.created_at) AS updatedAt
+             strftime('%Y-%m-%dT%H:%M:%SZ', d.created_at) AS updatedAt, COUNT(e.chunk_id) AS embedded
       FROM knowledge_documents d
       LEFT JOIN knowledge_chunks c ON c.tenant_id = d.tenant_id AND c.document_id = d.document_id
+      LEFT JOIN knowledge_embeddings e ON e.chunk_id = c.id AND e.model = ?
       WHERE d.tenant_id = ?
       GROUP BY d.id
       ORDER BY d.document_id
-    `).all(tenantId) as DocumentSummary[];
+    `).all(model, tenantId) as (DocumentSummary & { embedded: number })[];
+    return rows.map(({ embedded, ...row }) => ({ ...row, semanticPending: model !== null && embedded < row.chunks }));
+  }
+
+  /** Documentos, de todos los grupos, con fragmentos sin vector de ese modelo. En orden al azar: uno que falle no frena siempre al resto. */
+  public listPendingDocuments(model: string): { tenantId: string; documentId: string }[] {
+    return this.db.prepare(`
+      SELECT tenant_id AS tenantId, document_id AS documentId FROM knowledge_chunks
+      WHERE id NOT IN (SELECT chunk_id FROM knowledge_embeddings WHERE model = ?)
+      GROUP BY tenant_id, document_id ORDER BY RANDOM()
+    `).all(model) as { tenantId: string; documentId: string }[];
+  }
+
+  public listPendingChunks(tenantId: string, documentId: string, model: string): { chunkId: number; title: string; text: string }[] {
+    return this.db.prepare(`
+      SELECT c.id AS chunkId, d.title AS title, c.content AS text
+      FROM knowledge_chunks c
+      JOIN knowledge_documents d ON d.tenant_id = c.tenant_id AND d.document_id = c.document_id
+      WHERE c.tenant_id = ? AND c.document_id = ?
+        AND c.id NOT IN (SELECT chunk_id FROM knowledge_embeddings WHERE model = ?)
+      ORDER BY c.chunk_index
+    `).all(tenantId, documentId, model) as { chunkId: number; title: string; text: string }[];
+  }
+
+  /** Los fragmentos que ya no existen se saltean: el documento cambió mientras se calculaban. */
+  public saveEmbeddings(model: string, rows: { chunkId: number; vector: Float32Array }[]): void {
+    const save = this.db.prepare(
+      'INSERT OR REPLACE INTO knowledge_embeddings (chunk_id, model, vector) SELECT id, ?, ? FROM knowledge_chunks WHERE id = ?'
+    );
+    this.db.transaction(() => {
+      for (const { chunkId, vector } of rows) {
+        save.run(model, Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength), chunkId);
+      }
+    })();
   }
 
   public listTenants(): string[] {
@@ -315,10 +359,11 @@ export class VectorDatabase {
     ).run(tenantId, documentId).changes > 0;
   }
 
-  public hasDocument(tenantId: string, documentId: string): boolean {
-    return this.db.prepare(
-      'SELECT 1 FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?'
-    ).get(tenantId, documentId) !== undefined;
+  public getDocument(tenantId: string, documentId: string): StoredDocument | undefined {
+    return this.db.prepare(`
+      SELECT document_id AS documentId, title, content, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS updatedAt
+      FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?
+    `).get(tenantId, documentId) as StoredDocument | undefined;
   }
 
   public insertDraft(draft: { id: string; tenantId: string; filename: string; type: string; title: string; file: Buffer }): void {

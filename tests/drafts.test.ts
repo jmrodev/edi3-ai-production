@@ -194,6 +194,88 @@ describe('archivos con revisión', () => {
     assert.ok((await master('GET', '/api/v1/me')).body.projects.includes('publicos'));
   });
 
+  describe('corregir un documento en uso', () => {
+    const url = (id: string, tenantId = 'correcciones') => `/api/v1/knowledge/documents/${id}?tenantId=${tenantId}`;
+    const load = (documentId: string, title: string, content: string) =>
+      master('POST', '/api/v1/knowledge/documents', { tenantId: 'correcciones', documentId, title, content });
+    const approve = async (filename: string, text: string, extra = '') => {
+      const draft = await upload(filename, Buffer.from(text), 'correcciones');
+      return master('POST', `/api/v1/drafts/${draft.id}/approve?tenantId=correcciones${extra}`);
+    };
+
+    it('se ve entero, se corrige y las búsquedas usan lo corregido', async () => {
+      const content = 'La salida es a las 12, puerta berenjena.\n' + 'Detalle del recorrido. '.repeat(100);
+      await load('salida', 'Salida', content);
+      const doc = await master('GET', url('salida'));
+      assert.equal(doc.status, 200);
+      assert.equal(doc.body.title, 'Salida');
+      assert.equal(doc.body.content, content);
+
+      const saved = await master('PUT', url('salida'), { title: 'Horario de salida', content: 'La salida es a las 13, puerta zapallo.' });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.body.documentId, 'salida');
+      assert.equal((await find('zapallo', 'correcciones'))[0].title, 'Horario de salida');
+      assert.deepEqual(await find('berenjena', 'correcciones'), []);
+    });
+
+    it('no crea documentos ni acepta datos inválidos', async () => {
+      const text = { title: 'Nuevo', content: 'Texto que no debería quedar.' };
+      assert.equal((await master('GET', url('no-existe'))).status, 404);
+      assert.equal((await master('PUT', url('no-existe'), text)).status, 404);
+      assert.equal((await master('GET', url('no-existe'))).status, 404);
+      await load('valido', 'Válido', 'Texto original y válido.');
+      for (const bad of [{ title: 'Válido' }, { ...text, content: 'corto' }, { ...text, content: 'con nulo \0 adentro' }, { ...text, extra: 1 }]) {
+        assert.equal((await master('PUT', url('valido'), bad)).status, 400, JSON.stringify(bad));
+      }
+      assert.equal((await master('GET', url('valido'))).body.content, 'Texto original y válido.');
+    });
+
+    it('respeta los grupos y las claves de solo lectura', async () => {
+      await load('reservado', 'Reservado', 'Contenido solo de este grupo.');
+      const text = { title: 'Reservado', content: 'Texto cambiado por otro.' };
+      const editor = as('editor');
+      assert.equal((await editor('GET', url('reservado'))).status, 403);
+      assert.equal((await editor('PUT', url('reservado'), text)).status, 403);
+      assert.equal((await editor('GET', url('reservado', 'publicos'))).status, 404);
+      assert.equal((await editor('PUT', url('reservado', 'publicos'), text)).status, 404);
+      assert.equal((await as('app-total')('GET', url('reservado'))).status, 200);
+      assert.equal((await as('app-total')('PUT', url('reservado'), text)).status, 403);
+    });
+
+    it('el título nuevo no puede ser el de otro documento', async () => {
+      await load('menu-a', 'Menú de lunes', 'Fideos con salsa.');
+      await load('menu-b', 'Menú de martes', 'Milanesas con puré.');
+      const clash = await master('PUT', url('menu-b'), { title: 'menu de LUNES', content: 'Milanesas con puré.' });
+      assert.equal(clash.status, 409);
+      assert.equal(clash.body.error, 'ALREADY_EXISTS');
+    });
+
+    it('si ya había dos con el mismo título, igual se puede corregir el texto', async () => {
+      await load('doble-a', 'Repetido', 'Primer texto repetido.');
+      await load('doble-b', 'Repetido', 'Segundo texto repetido.');
+      assert.equal((await master('PUT', url('doble-b'), { title: 'Repetido', content: 'Segundo texto corregido.' })).status, 200);
+    });
+
+    it('cargar otro archivo no pisa uno que cambió de título', async () => {
+      await approve('Cuotas.txt', 'Las cuotas de 2026 vencen el 10.');
+      await master('PUT', url('cuotas'), { title: 'Cuotas 2026', content: 'Las cuotas de 2026 vencen el 12.' });
+
+      const other = await approve('Cuotas.txt', 'Las cuotas de 2027 vencen el 5.');
+      assert.equal(other.status, 201);
+      assert.notEqual(other.body.documentId, 'cuotas');
+      assert.match((await master('GET', url('cuotas'))).body.content, /el 12/);
+    });
+
+    it('cargar un archivo con el título nuevo reemplaza el corregido, avisando', async () => {
+      await approve('Paseos.txt', 'Los paseos son los viernes.');
+      await master('PUT', url('paseos'), { title: 'Salidas del año', content: 'Los paseos son los jueves.' });
+      assert.equal((await approve('Salidas del año.txt', 'Los paseos son los martes.')).body.error, 'ALREADY_EXISTS');
+      const replaced = await approve('Salidas del año.txt', 'Los paseos son los martes.', '&replace=true');
+      assert.equal(replaced.body.documentId, 'paseos');
+      assert.match((await master('GET', url('paseos'))).body.content, /martes/);
+    });
+  });
+
   it('un permiso mal escrito impide arrancar', async () => {
     const { ApiKeys } = await import('../src/auth.js');
     for (const config of ['clave:lee=publicos', 'clave:leer=', 'clave:publicos|leer=personal']) {

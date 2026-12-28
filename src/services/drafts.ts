@@ -11,12 +11,6 @@ export class DraftError extends Error {
   }
 }
 
-/** Mismo título = mismo documento, igual que en la carga de texto. */
-function toDocumentId(title: string): string {
-  return title.normalize('NFD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '').slice(0, 64).padEnd(2, '-');
-}
-
 /**
  * Archivos subidos que esperan revisión. No aparecen en ninguna búsqueda hasta que
  * una persona los aprueba; ahí se borra el original y queda solo el texto corregido.
@@ -84,10 +78,12 @@ export class DraftService {
     if (draft.content.length > MAX_REVIEWED_CONTENT) {
       throw new DraftError(400, 'BAD_REQUEST', `El texto supera los ${MAX_REVIEWED_CONTENT} caracteres. Dividilo en partes.`);
     }
-    const documentId = toDocumentId(draft.title);
-    if (!replace && this.db.hasDocument(tenantId, documentId)) {
+    // Mismo título = mismo documento, aunque lo hayan corregido después de cargarlo.
+    const existing = this.knowledge.findByTitle(tenantId, draft.title);
+    if (existing && !replace) {
       throw new DraftError(409, 'ALREADY_EXISTS', 'Ya hay un documento con ese título en el grupo.');
     }
+    const documentId = existing?.documentId ?? this.knowledge.freeDocumentId(tenantId, draft.title);
     const result = await this.knowledge.indexDocument(tenantId, documentId, draft.title, draft.content);
     this.db.deleteDraft(tenantId, id);
     return { documentId, ...result };

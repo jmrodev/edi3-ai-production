@@ -21,27 +21,26 @@ export const DEMO_PAGE = `<!DOCTYPE html>
   button { font: inherit; margin-top: .75rem; padding: .5rem 1rem; border: 0; border-radius: 4px; background: #1f5f4f; color: #fff; cursor: pointer; }
   button:disabled { opacity: .6; }
   :focus-visible { outline: 3px solid #d08c1d; outline-offset: 2px; }
-  li button { margin: 0 0 0 .5rem; padding: .1rem .5rem; background: #8a2f2f; }
+  li button { margin: 0 0 0 .5rem; padding: .1rem .5rem; }
   summary { cursor: pointer; }
   #volver { margin-left: .5rem; background: #5a6662; }
   #respuesta { white-space: pre-wrap; }
   details { margin: .5rem 0; }
   details p { white-space: pre-wrap; margin: .25rem 0 0 1rem; }
-  nav { display: flex; gap: .25rem; border-bottom: 1px solid #7d8a86; margin: 1rem 0; }
+  nav { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid #7d8a86; margin: 1rem 0; }
   nav button { margin: 0; background: none; color: #1f5f4f; border-radius: 4px 4px 0 0; }
   nav button[aria-pressed="true"] { background: #1f5f4f; color: #fff; }
   ol { padding-left: 1.25rem; }
   .secundario { background: #5a6662; }
   .peligro { background: #8a2f2f; }
-  #revisar { border: 1px solid #7d8a86; border-radius: 4px; padding: 0 1rem 1rem; margin-top: 1rem; }
-  #texto { min-height: 22rem; }
+  #revisar, #corregir { border: 1px solid #7d8a86; border-radius: 4px; padding: 0 1rem 1rem; margin-top: 1rem; }
+  #texto, #texto-en-uso { min-height: 22rem; }
   #original-contenido { max-height: 26rem; overflow: auto; }
   #original img { max-width: 100%; border: 1px solid #7d8a86; }
   #borradores { list-style: none; padding: 0; }
   #borradores li { padding: .5rem 0; border-top: 1px solid #d5dbd9; }
-  #borradores li button { background: #1f5f4f; }
-  #borradores li .peligro { background: #8a2f2f; }
   .aviso { display: block; color: #5a4300; }
+  .incompleto { margin-left: .5rem; padding: .1rem .5rem; border: 1px solid #5a4300; border-radius: 4px; color: #5a4300; font-size: .85rem; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -106,8 +105,20 @@ export const DEMO_PAGE = `<!DOCTYPE html>
     </form>
 
     <h2>Documentos en uso</h2>
+    <p id="incompletos" class="aviso" hidden></p>
     <ul id="documentos"></ul>
     <p id="estado" aria-live="polite"></p>
+
+    <form id="corregir" hidden>
+      <h2 id="corregir-titulo" tabindex="-1"></h2>
+      <label for="titulo-en-uso">Título</label>
+      <input id="titulo-en-uso" required minlength="3" maxlength="200">
+      <label for="texto-en-uso">Texto</label>
+      <textarea id="texto-en-uso" required minlength="10" maxlength="500000"></textarea>
+      <button>Guardar cambios</button>
+      <button id="cerrar-en-uso" type="button" class="secundario">Cerrar sin guardar</button>
+      <p id="estado-corregir" aria-live="polite"></p>
+    </form>
     <details>
       <summary>Escribir un documento a mano</summary>
       <form id="cargar">
@@ -164,8 +175,14 @@ async function run(button, output, task) {
   if (button) button.disabled = false;
 }
 
-// Mismo título = mismo documento: volver a cargarlo lo reemplaza.
-const toId = title => title.normalize('NFD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64).padEnd(2, '-');
+// Dos títulos son el mismo aunque cambien tildes, mayúsculas o signos.
+const titleKey = title => title.normalize('NFD').toLowerCase().replace(/\\p{M}/gu, '').replace(/[^\\p{L}\\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+function freeId(title, documents) {
+  const base = titleKey(title).replace(/[^a-z0-9]+/g, '-').slice(0, 64).padEnd(2, '-');
+  let id = base;
+  for (let n = 2; documents.some(doc => doc.documentId === id); n++) id = base.slice(0, 58) + '-' + n;
+  return id;
+}
 
 function showSources(items) {
   $('fuentes').replaceChildren(...items.map(item => {
@@ -197,8 +214,12 @@ $('cargar').addEventListener('submit', event => {
   event.preventDefault();
   run(event.submitter, $('estado'), async () => {
     const title = $('titulo').value;
+    const { documents } = await api('GET', docUrl());
+    if (documents.some(doc => titleKey(doc.title) === titleKey(title))) {
+      throw new Error('ya hay un documento con ese título. Para cambiarlo, tocá Corregir en la lista.');
+    }
     await api('POST', '/api/v1/knowledge/documents', {
-      tenantId: tenant(), documentId: toId(title), title, content: $('contenido').value
+      tenantId: tenant(), documentId: freeId(title, documents), title, content: $('contenido').value
     });
     event.target.reset();
     await list();
@@ -206,24 +227,88 @@ $('cargar').addEventListener('submit', event => {
   });
 });
 
+const docUrl = id => '/api/v1/knowledge/documents' + (id ? '/' + id : '') + '?tenantId=' + encodeURIComponent(tenant());
+let shown = ''; // Lista que está en pantalla
+let listTimer = null;
+let editing = null; // { id, title, content } del documento en uso que está abierto
+
 async function list() {
-  const { documents } = await api('GET', '/api/v1/knowledge/documents?tenantId=' + encodeURIComponent(tenant()));
+  const group = tenant();
+  const { documents } = await api('GET', docUrl());
+  if (group !== tenant()) return ''; // Se cambió de grupo mientras cargaba.
+  // Mientras falte completar alguno, el aviso se actualiza solo. Si nada cambió, no se redibuja.
+  clearTimeout(listTimer);
+  const incomplete = documents.filter(doc => doc.semanticPending).length;
+  if (incomplete) listTimer = setTimeout(() => { if (!$('docs').hidden) list().catch(() => {}); }, 15000);
+  $('incompletos').hidden = !incomplete;
+  $('incompletos').textContent = (incomplete === 1 ? 'Hay 1 documento incompleto' : 'Hay ' + incomplete + ' documentos incompletos')
+    + ': por ahora se encuentran solo por palabras. Se completan solos cuando la IA lo permite. Si siguen así mañana, revisá la clave de Google.';
+  if (shown === JSON.stringify(documents) && documents.length) return '';
+  shown = JSON.stringify(documents);
   $('documentos').replaceChildren(...documents.map(doc => {
     const item = document.createElement('li');
-    const remove = document.createElement('button');
-    item.textContent = doc.title;
-    remove.textContent = 'Borrar';
-    remove.setAttribute('aria-label', 'Borrar ' + doc.title);
-    remove.addEventListener('click', () => run(remove, $('estado'), async () => {
-      await api('DELETE', '/api/v1/knowledge/documents/' + doc.documentId + '?tenantId=' + encodeURIComponent(tenant()));
-      await list();
-      return 'Borrado: ' + doc.title;
-    }));
-    item.append(remove);
+    item.append(doc.title,
+      button('Corregir', doc.title, '', () => openDocument(doc.documentId), $('estado')),
+      button('Borrar', doc.title, 'peligro', async () => {
+        if (!confirm('¿Borrar «' + doc.title + '»? No se puede deshacer.')) return '';
+        await api('DELETE', docUrl(doc.documentId));
+        if (editing?.id === doc.documentId) closeDocument();
+        await list();
+        return 'Borrado: ' + doc.title;
+      }, $('estado')));
+    if (doc.semanticPending) {
+      const note = document.createElement('span');
+      note.className = 'incompleto';
+      note.textContent = 'Incompleto';
+      item.append(note);
+    }
     return item;
   }));
   return documents.length ? '' : 'Todavía no hay documentos en este grupo.';
 }
+
+// ---- Corregir un documento en uso ----
+const documentChanged = () => editing
+  && ($('titulo-en-uso').value !== editing.title || $('texto-en-uso').value !== editing.content);
+
+function closeDocument() {
+  editing = null;
+  $('corregir').hidden = true;
+}
+
+async function openDocument(id) {
+  if (documentChanged()) throw new Error('hay cambios sin guardar en «' + editing.title + '».');
+  const group = tenant();
+  const doc = await api('GET', docUrl(id));
+  if (group !== tenant()) return '';
+  $('corregir-titulo').textContent = 'Corregir: ' + doc.title;
+  $('titulo-en-uso').value = doc.title;
+  $('texto-en-uso').value = doc.content;
+  // Se compara contra lo que quedó en los campos: el navegador puede ajustar los saltos de línea.
+  editing = { id, title: $('titulo-en-uso').value, content: $('texto-en-uso').value };
+  $('estado-corregir').textContent = '';
+  $('corregir').hidden = false;
+  $('corregir-titulo').focus();
+  return '';
+}
+
+$('cerrar-en-uso').addEventListener('click', closeDocument);
+$('corregir').addEventListener('submit', event => {
+  event.preventDefault();
+  run(event.submitter, $('estado-corregir'), async () => {
+    if (!documentChanged()) return 'No había cambios para guardar.';
+    const { id } = editing;
+    const title = $('titulo-en-uso').value, content = $('texto-en-uso').value;
+    await api('PUT', docUrl(id), { title, content });
+    if (editing?.id === id) editing = { id, title, content };
+    // Lo que se haya escrito mientras se guardaba queda abierto.
+    if (!documentChanged()) closeDocument();
+    await list();
+    $('estado').textContent = 'Listo: «' + title + '» ya se usa con los cambios.';
+    return '';
+  });
+});
+
 // ---- Archivos para revisar ----
 const draftUrl = (id, suffix = '', extra = '') =>
   '/api/v1/drafts' + (id ? '/' + id : '') + suffix + '?tenantId=' + encodeURIComponent(tenant()) + extra;
@@ -249,13 +334,13 @@ $('subir').addEventListener('submit', event => {
   });
 });
 
-function button(text, label, className, action) {
+function button(text, label, className, action, output = $('estado-subir')) {
   const element = document.createElement('button');
   element.type = 'button';
   element.textContent = text;
   element.setAttribute('aria-label', text + ' ' + label);
   element.className = className;
-  element.addEventListener('click', () => run(element, $('estado-subir'), action));
+  element.addEventListener('click', () => run(element, output, action));
   return element;
 }
 
@@ -359,6 +444,9 @@ $('revisar').addEventListener('submit', event => {
       await listDrafts();
       return 'Guardado. Todavía no se usa.';
     }
+    if (action === 'reemplazar' && documentChanged()) {
+      throw new Error('hay cambios sin guardar en «' + editing.title + '». Guardalos o cerralo primero.');
+    }
     let result;
     try {
       result = await api('POST', draftUrl(id, '/approve', action === 'reemplazar' ? '&replace=true' : ''));
@@ -369,13 +457,13 @@ $('revisar').addEventListener('submit', event => {
       return 'Ya hay un documento con ese título. Podés reemplazarlo o cambiar el título.';
     }
     closeDraft();
+    if (editing?.id === result.documentId) closeDocument();
     await Promise.all([list(), listDrafts()]);
-    $('estado-subir').textContent = 'Listo: «' + title + '» ya se usa.' + (result.searchMode === 'keyword'
-      ? ' Por ahora se encuentra solo por palabras, porque Gemini no respondió. Para completarlo, subilo de nuevo más tarde.' : '');
+    $('estado-subir').textContent = 'Listo: «' + title + '» ya se usa.';
     return '';
   });
 });
-addEventListener('beforeunload', event => { if (hasChanges()) event.preventDefault(); });
+addEventListener('beforeunload', event => { if (hasChanges() || documentChanged()) event.preventDefault(); });
 
 const admin = (method, body) => api(method, '/api/v1/admin/ai', body);
 let current;
@@ -433,20 +521,24 @@ function projectChanged() {
   showSources([]);
   $('respuesta').textContent = '';
   $('documentos').replaceChildren();
+  $('incompletos').hidden = true;
+  shown = '';
   $('borradores').replaceChildren();
   $('pendientes').hidden = true;
   $('estado').textContent = $('estado-subir').textContent = '';
   if (!$('docs').hidden) loadDocs();
 }
-// El borrador abierto es del grupo anterior: no se cambia de grupo si se perderían correcciones.
+// Lo que está abierto es del grupo anterior: no se cambia de grupo si se perderían correcciones.
 let lastGroup = ['', ''];
 for (const id of ['proyecto', 'proyecto-nuevo']) $(id).addEventListener('change', () => {
-  if (hasChanges()) {
+  if (hasChanges() || documentChanged()) {
+    const output = $(documentChanged() ? 'estado-corregir' : 'estado-revisar');
     [$('proyecto').value, $('proyecto-nuevo').value] = lastGroup;
-    $('estado-revisar').textContent = 'Antes de cambiar de grupo, guardá o cerrá este documento.';
+    output.textContent = 'Antes de cambiar de grupo, guardá o cerrá este documento.';
     return;
   }
   closeDraft();
+  closeDocument();
   lastGroup = [$('proyecto').value, $('proyecto-nuevo').value];
   projectChanged();
 });

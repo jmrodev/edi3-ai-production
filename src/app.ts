@@ -16,6 +16,7 @@ import {
 } from './schemas.js';
 import { aiSettings, AiSettingsError, AiSettingsSchema } from './services/ai-settings.js';
 import { ApiKeys } from './auth.js';
+import type { StoredDocument } from './db.js';
 import { DEMO_PAGE, DEMO_PAGE_HEADERS } from './demo-page.js';
 import { DraftError, draftService } from './services/drafts.js';
 import { knowledgeService } from './services/knowledge.js';
@@ -36,7 +37,7 @@ const READ_ROUTES = new Set([
 const DRAFTS_ROUTE = '/api/v1/drafts';
 
 const MAX_FILE_BYTES = 14 * 1024 * 1024; // En base64 crece un tercio, y Gemini admite 20 MB por pedido.
-const MAX_DRAFT_BYTES = 3 * 1024 * 1024;
+const MAX_TEXT_BYTES = 3 * 1024 * 1024;
 
 function apiKeyFrom(headers: Record<string, unknown>): string | undefined {
   const bearer = /^Bearer (.+)$/i.exec(String(headers.authorization || ''))?.[1];
@@ -178,10 +179,16 @@ export function buildApp() {
   app.put('/api/v1/admin/ai', async (request, reply) => {
     const body = AiSettingsSchema.safeParse(request.body);
     if (!body.success) return badRequest(reply, body.error);
-    return aiSettings.update(body.data);
+    const settings = await aiSettings.update(body.data);
+    knowledgeService.retryNow();
+    return settings;
   });
 
-  app.delete('/api/v1/admin/ai', async () => aiSettings.reset());
+  app.delete('/api/v1/admin/ai', async () => {
+    const settings = await aiSettings.reset();
+    knowledgeService.retryNow();
+    return settings;
+  });
 
   // Ingestión dinámica de RAG (Vector Database con aislamiento multitenant)
   app.post('/api/v1/knowledge/documents', async (request, reply) => {
@@ -200,15 +207,38 @@ export function buildApp() {
     return { documents: knowledgeService.listDocuments(query.data.tenantId) };
   });
 
-  app.delete('/api/v1/knowledge/documents/:documentId', async (request, reply) => {
-    const params = DocumentParamsSchema.safeParse(request.params);
-    if (!params.success) return badRequest(reply, params.error);
-    const query = TenantQuerySchema.safeParse(request.query);
-    if (!query.success) return badRequest(reply, query.error);
-
-    if (!knowledgeService.deleteDocument(query.data.tenantId, params.data.documentId)) {
-      return reply.status(404).send({ error: 'NOT_FOUND', message: 'El documento no existe.' });
+  /** Lo que comparten las rutas de un documento en uso: validar su id y el grupo, y que exista. */
+  const documentRoute = (
+    method: 'GET' | 'PUT' | 'DELETE',
+    handler: (tenantId: string, document: StoredDocument, request: FastifyRequest, reply: FastifyReply) => unknown
+  ) => app.route({
+    method,
+    url: '/api/v1/knowledge/documents/:documentId',
+    bodyLimit: MAX_TEXT_BYTES,
+    handler: async (request, reply) => {
+      const params = DocumentParamsSchema.safeParse(request.params);
+      if (!params.success) return badRequest(reply, params.error);
+      const query = TenantQuerySchema.safeParse(request.query);
+      if (!query.success) return badRequest(reply, query.error);
+      const document = knowledgeService.getDocument(query.data.tenantId, params.data.documentId);
+      if (!document) return reply.status(404).send({ error: 'NOT_FOUND', message: 'El documento no existe.' });
+      return handler(query.data.tenantId, document, request, reply);
     }
+  });
+
+  documentRoute('GET', (_tenantId, document) => document);
+  documentRoute('PUT', async (tenantId, document, request, reply) => {
+    const body = DraftUpdateSchema.safeParse(request.body);
+    if (!body.success) return badRequest(reply, body.error);
+    const { title, content } = body.data;
+    if (knowledgeService.titleTaken(tenantId, document, title)) {
+      return reply.status(409).send({ error: 'ALREADY_EXISTS', message: 'Ya hay otro documento con ese título en el grupo.' });
+    }
+    const { documentId } = document;
+    return { status: 'indexed', documentId, ...await knowledgeService.indexDocument(tenantId, documentId, title, content) };
+  });
+  documentRoute('DELETE', (tenantId, document, _request, reply) => {
+    knowledgeService.deleteDocument(tenantId, document.documentId);
     return reply.status(204).send();
   });
 
@@ -241,7 +271,7 @@ export function buildApp() {
   ) => app.route({
     method,
     url: `${DRAFTS_ROUTE}/:draftId${suffix}`,
-    bodyLimit: MAX_DRAFT_BYTES,
+    bodyLimit: MAX_TEXT_BYTES,
     handler: async (request, reply) => {
       const params = DraftParamsSchema.safeParse(request.params);
       if (!params.success) return badRequest(reply, params.error);
