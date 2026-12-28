@@ -15,6 +15,9 @@ FROM node:22-slim
 
 WORKDIR /app
 
+# Lee PDF: pdftotext saca el texto y pdftoppm dibuja las páginas escaneadas.
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils && rm -rf /var/lib/apt/lists/*
+
 RUN npm install -g pnpm@12.19.0
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
