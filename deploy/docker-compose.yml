@@ -10,7 +10,7 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "8000"
-      NODE_OPTIONS: --max-old-space-size=160
+      NODE_OPTIONS: --max-old-space-size=256
       SQLITE_DB_PATH: /app/data/rag.db
       API_KEYS: ${API_KEYS:?falta API_KEYS en .env}
     volumes:
@@ -18,7 +18,7 @@ services:
     # Para usar un Ollama instalado en el servidor: OLLAMA_URL=http://host.docker.internal:11434
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    mem_limit: 256m
+    mem_limit: 512m
     logging:
       driver: json-file
       options:

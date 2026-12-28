@@ -1,0 +1,31 @@
+# rag-enchufable con Podman, como servicio de systemd del usuario (sin root).
+# Va en ~/.config/containers/systemd/ y las claves en ~/.config/rag-enchufable.env
+[Unit]
+Description=RAG para consultar documentos
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=ghcr.io/jmrodev/rag-enchufable:latest
+ContainerName=rag-enchufable
+# Solo desde esta PC. Para que lleguen otras máquinas de la red: PublishPort=8083:8000
+PublishPort=127.0.0.1:8083:8000
+EnvironmentFile=%h/.config/rag-enchufable.env
+Environment=HOST=0.0.0.0 PORT=8000 SQLITE_DB_PATH=/app/data/rag.db NODE_OPTIONS=--max-old-space-size=256
+Volume=rag-datos:/app/data
+AutoUpdate=registry
+# Pensado para 1 CPU y 3 GB: no usa más de 512 MB y le deja lugar al resto de la PC.
+PodmanArgs=--memory=512m --pids-limit=200
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=on-failure
+RestartSec=5
+# La primera vez descarga la imagen.
+TimeoutStartSec=900
+# Si no contesta en un minuto el arranque cuenta como fallido, y podman auto-update vuelve a la versión anterior.
+ExecStartPost=/usr/bin/podman exec rag-enchufable node -e "const t=Date.now();(async()=>{for(;;){try{if((await fetch('http://127.0.0.1:8000/health')).ok)process.exit(0)}catch{}if(Date.now()-t>60000)process.exit(1);await new Promise(r=>setTimeout(r,1000))}})()"
+
+[Install]
+WantedBy=default.target
