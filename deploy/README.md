@@ -7,7 +7,13 @@ En los dos casos la imagen es la misma, para x86 y ARM64. Para cualquiera de los
 
 ## Con Podman
 
-Usa Podman 4.4 o más nuevo, sin root. Usa hasta 512 MB de memoria.
+Hace falta Podman 4.4 o más nuevo. Corre sin root y usa hasta 512 MB de memoria. Entrá a la PC con tu usuario (directo o por `ssh`), no con `su` ni como root.
+
+En Debian, asegurate de tener lo que se usa abajo:
+
+```bash
+sudo apt install curl openssl uidmap passt dbus-user-session
+```
 
 1. Creá el archivo de claves. `clave-maestra` es para administrar; hacé una clave con `leer=` para cada app:
 
@@ -32,9 +38,17 @@ Usa Podman 4.4 o más nuevo, sin root. Usa hasta 512 MB de memoria.
    loginctl enable-linger   # para que arranque con la PC, sin iniciar sesión
    ```
 
-3. Abrí `http://localhost:8083/probar` y entrá con la primera clave de `API_KEYS`.
+3. Comprobá que responde, desde la misma PC: `curl http://localhost:8083/health`
 
-Escucha solo dentro de la PC. Para abrirlo a la red, cambiá `PublishPort` en el archivo del servicio.
+4. Abrí la pantalla. El servicio escucha solo dentro de la PC, así que si no tiene monitor hacé un túnel desde tu computadora y dejá esa ventana abierta:
+
+   ```bash
+   ssh -L 8083:localhost:8083 usuario@nombre-del-servidor
+   ```
+
+   Después entrá en `http://localhost:8083/probar` con la primera clave de `API_KEYS`.
+
+Las apps instaladas directamente en esa PC usan `http://localhost:8083`. Para las que están en otra máquina o en un contenedor, cambiá `PublishPort` en el archivo del servicio.
 
 | Para | Comando |
 | --- | --- |
