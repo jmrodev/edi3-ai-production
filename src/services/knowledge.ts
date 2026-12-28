@@ -7,6 +7,10 @@ import { BACKGROUND_QUERIES, isSmallTalk, keywordRelevance, semanticRelevance } 
 export interface SearchResult extends RetrievedChunk {
   score: number;
   matchedBy: ('keyword' | 'semantic')[];
+}
+
+/** Uso interno y de `medir`: la relevancia no se publica en la API. */
+export interface Candidate extends SearchResult {
   /** Desde 1 se considera que tiene que ver con la pregunta. */
   relevance: number;
 }
@@ -50,10 +54,12 @@ export class KnowledgeService {
       return { results: [], searchMode: (this.canEmbed ? 'hybrid' : 'keyword') as SearchMode };
     }
     const { candidates, searchMode } = await this.rank(tenantId, query, limit);
-    return { results: this.keepRelevant(query, candidates).slice(0, limit), searchMode };
+    const results: SearchResult[] = this.keepRelevant(query, candidates).slice(0, limit)
+      .map(({ relevance, ...result }) => result);
+    return { results, searchMode };
   }
 
-  public keepRelevant(query: string, candidates: SearchResult[]): SearchResult[] {
+  public keepRelevant(query: string, candidates: Candidate[]): Candidate[] {
     if (this.minRelevance === 0) return candidates;
     return isSmallTalk(query) ? [] : candidates.filter(c => c.relevance >= this.minRelevance);
   }
@@ -69,7 +75,7 @@ export class KnowledgeService {
       : [];
 
     // Reciprocal Rank Fusion: combina posiciones, porque BM25 y coseno no son comparables.
-    const fused = new Map<number, SearchResult>();
+    const fused = new Map<number, Candidate>();
     const add = (row: RetrievedChunk, rank: number, matchedBy: 'keyword' | 'semantic', relevance: number) => {
       const { chunkId, documentId, title, chunkIndex, content } = row;
       const result = fused.get(chunkId)

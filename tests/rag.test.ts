@@ -57,6 +57,8 @@ describe('búsqueda', () => {
     assert.equal(status, 200);
     assert.equal(body.results[0].documentId, 'lista');
     assert.equal(body.searchMode, 'hybrid');
+    assert.deepEqual(Object.keys(body.results[0]).sort(),
+      ['chunkIndex', 'content', 'documentId', 'matchedBy', 'score', 'title']);
   });
 
   it('ignora tildes y plurales', async () => {
