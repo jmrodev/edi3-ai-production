@@ -49,6 +49,34 @@ HTTP 200
 [Asserts]
 jsonpath "$.results[0].content" contains "15 a 18"
 
+# US-011: un documento en uso se ve entero y se corrige
+GET http://localhost:8000/api/v1/knowledge/documents/visitas?tenantId=borradores-demo
+HTTP 200
+[Asserts]
+jsonpath "$.title" == "Visitas"
+jsonpath "$.content" contains "15 a 18"
+
+PUT http://localhost:8000/api/v1/knowledge/documents/visitas?tenantId=borradores-demo
+{ "title": "Visitas", "content": "El horario de visitas es de 14 a 18." }
+HTTP 200
+[Asserts]
+jsonpath "$.documentId" == "visitas"
+
+POST http://localhost:8000/api/v1/knowledge/search
+{ "tenantId": "borradores-demo", "query": "visitas" }
+HTTP 200
+[Asserts]
+jsonpath "$.results" count == 1
+jsonpath "$.results[0].content" contains "14 a 18"
+
+PUT http://localhost:8000/api/v1/knowledge/documents/visitas?tenantId=proyecto-vacio
+{ "title": "Visitas", "content": "Texto de otro grupo." }
+HTTP 404
+
+PUT http://localhost:8000/api/v1/knowledge/documents/visitas?tenantId=borradores-demo
+{ "title": "Visitas", "content": "Texto válido.", "tenantId": "otro" }
+HTTP 400
+
 # Validación en la frontera
 POST http://localhost:8000/api/v1/drafts?tenantId=borradores-demo&filename=programa.exe
 Content-Type: application/octet-stream

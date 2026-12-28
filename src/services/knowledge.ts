@@ -1,4 +1,4 @@
-import { dbInstance, type DocumentSummary, type RetrievedChunk, type VectorDatabase } from '../db.js';
+import { dbInstance, type DocumentSummary, type RetrievedChunk, type StoredDocument, type VectorDatabase } from '../db.js';
 import { createChunks } from '../chunking.js';
 import { aiSettings } from './ai-settings.js';
 import { createEmbeddingProvider, type EmbeddingInput, type EmbeddingProvider, type EmbeddingPurpose } from './embeddings.js';
@@ -12,6 +12,11 @@ export interface SearchResult extends RetrievedChunk {
 export type SearchMode = 'hybrid' | 'keyword';
 
 const RRF_K = 60;
+
+/** Dos títulos son el mismo aunque cambien tildes, mayúsculas o signos. */
+function titleKey(title: string): string {
+  return title.normalize('NFD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+}
 
 export class KnowledgeService {
   constructor(private db: VectorDatabase, private embeddings: EmbeddingProvider | null) {}
@@ -54,6 +59,29 @@ export class KnowledgeService {
 
   public listDocuments(tenantId: string): DocumentSummary[] {
     return this.db.listDocuments(tenantId);
+  }
+
+  public getDocument(tenantId: string, documentId: string): StoredDocument | undefined {
+    return this.db.getDocument(tenantId, documentId);
+  }
+
+  /** El título puede cambiar después de cargado, así que no alcanza con comparar el documentId. */
+  public findByTitle(tenantId: string, title: string): DocumentSummary | undefined {
+    const key = titleKey(title);
+    return this.db.listDocuments(tenantId).find(doc => titleKey(doc.title) === key);
+  }
+
+  /** true si ese título pasaría a ser el de otro documento. Los repetidos de antes se pueden seguir corrigiendo. */
+  public titleTaken(tenantId: string, current: StoredDocument, title: string): boolean {
+    return titleKey(title) !== titleKey(current.title) && this.findByTitle(tenantId, title) !== undefined;
+  }
+
+  /** Un documentId legible, sacado del título, que no use ningún otro documento. */
+  public freeDocumentId(tenantId: string, title: string): string {
+    const base = titleKey(title).replace(/[^a-z0-9]+/g, '-').slice(0, 64).padEnd(2, '-');
+    let id = base;
+    for (let n = 2; this.db.getDocument(tenantId, id); n++) id = `${base.slice(0, 58)}-${n}`;
+    return id;
   }
 
   public listTenants(): string[] {

@@ -17,6 +17,13 @@ export interface DocumentSummary {
   updatedAt: string;
 }
 
+export interface StoredDocument {
+  documentId: string;
+  title: string;
+  content: string;
+  updatedAt: string;
+}
+
 export interface DraftSummary {
   id: string;
   filename: string;
@@ -274,10 +281,11 @@ export class VectorDatabase {
     ).run(tenantId, documentId).changes > 0;
   }
 
-  public hasDocument(tenantId: string, documentId: string): boolean {
-    return this.db.prepare(
-      'SELECT 1 FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?'
-    ).get(tenantId, documentId) !== undefined;
+  public getDocument(tenantId: string, documentId: string): StoredDocument | undefined {
+    return this.db.prepare(`
+      SELECT document_id AS documentId, title, content, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS updatedAt
+      FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?
+    `).get(tenantId, documentId) as StoredDocument | undefined;
   }
 
   public insertDraft(draft: { id: string; tenantId: string; filename: string; type: string; title: string; file: Buffer }): void {

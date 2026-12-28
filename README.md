@@ -4,7 +4,7 @@ RAG genérico por HTTP: le cargás documentos, le hacés preguntas y responde ci
 
 ## Cómo funciona
 
-1. **Subís documentos**: PDF, Word, texto, fotos o escaneados. El servicio saca el texto, vos lo corregís y recién al aprobarlo se usa.
+1. **Subís documentos**: PDF, Word, texto, fotos o escaneados. El servicio saca el texto, vos lo corregís y recién al aprobarlo se usa. Después lo podés seguir corrigiendo.
 2. **Llega una pregunta.** Busca los fragmentos relacionados de dos maneras y combina los resultados: por palabras (sin importar tildes ni plurales) y por significado ("precio" encuentra "arancel").
 3. **La IA redacta la respuesta** solo con esos fragmentos. Si no alcanzan, contesta que no encontró la información.
 
@@ -144,7 +144,7 @@ Llamalo desde tu servidor. Si lo llamás desde el navegador, cualquiera puede ve
 | --- | --- |
 | `POST /api/v1/knowledge/documents` | Carga o reemplaza un documento |
 | `GET /api/v1/knowledge/documents?tenantId=` | Lista los documentos de un proyecto |
-| `DELETE /api/v1/knowledge/documents/{documentId}?tenantId=` | Borra un documento |
+| `GET`, `PUT` y `DELETE /api/v1/knowledge/documents/{documentId}?tenantId=` | Ve entero, corrige (`title` y `content`) o borra un documento |
 | `POST /api/v1/knowledge/search` | Devuelve los fragmentos relacionados, sin IA generativa |
 | `POST /api/v1/drafts?tenantId=&filename=` | Sube un archivo para revisar |
 | `GET /api/v1/drafts?tenantId=` | Lista los archivos por revisar |

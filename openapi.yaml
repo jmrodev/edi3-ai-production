@@ -250,18 +250,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [title, content]
-              properties:
-                title:
-                  type: string
-                  minLength: 3
-                  maxLength: 200
-                content:
-                  type: string
-                  minLength: 10
-                  maxLength: 500000
+              $ref: '#/components/schemas/ReviewedText'
       responses:
         '200':
           description: Borrador
@@ -359,18 +348,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [status, documentId, chunksIndexed, searchMode]
-                properties:
-                  status:
-                    type: string
-                    enum: [indexed]
-                  documentId:
-                    type: string
-                  chunksIndexed:
-                    type: integer
-                  searchMode:
-                    $ref: '#/components/schemas/SearchMode'
+                $ref: '#/components/schemas/IndexedDocument'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -432,15 +410,70 @@ paths:
           $ref: '#/components/responses/Forbidden'
 
   /api/v1/knowledge/documents/{documentId}:
+    parameters:
+      - name: documentId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      summary: Ver un documento en uso con su texto completo
+      responses:
+        '200':
+          description: Documento
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [documentId, title, content, updatedAt]
+                properties:
+                  documentId:
+                    type: string
+                  title:
+                    type: string
+                  content:
+                    type: string
+                  updatedAt:
+                    type: string
+                    format: date-time
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      summary: Corregir un documento en uso
+      description: El texto corregido se usa enseguida. El documentId no cambia aunque cambie el título.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedText'
+      responses:
+        '200':
+          description: Documento corregido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexedDocument'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
     delete:
       summary: Borrar un documento
-      parameters:
-        - name: documentId
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/Id'
-        - $ref: '#/components/parameters/TenantId'
       responses:
         '204':
           description: Documento borrado
@@ -688,6 +721,32 @@ components:
           properties:
             content:
               type: string
+    ReviewedText:
+      type: object
+      additionalProperties: false
+      required: [title, content]
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 200
+        content:
+          type: string
+          minLength: 10
+          maxLength: 500000
+    IndexedDocument:
+      type: object
+      required: [status, documentId, chunksIndexed, searchMode]
+      properties:
+        status:
+          type: string
+          enum: [indexed]
+        documentId:
+          type: string
+        chunksIndexed:
+          type: integer
+        searchMode:
+          $ref: '#/components/schemas/SearchMode'
     SearchMode:
       type: string
       enum: [hybrid, keyword]
