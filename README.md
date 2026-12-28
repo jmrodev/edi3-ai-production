@@ -214,7 +214,7 @@ Cada cambio en `main` publica una imagen para ARM64 y x86, y el servidor la toma
 - Al aprobar un archivo se borra el original y queda solo el texto.
 - Un texto revisado admite hasta 500.000 caracteres; uno cargado directo por API, 50.000.
 - Está pensado para miles de fragmentos por proyecto. Para millones conviene una base vectorial dedicada.
-- Si cambiás el motor de búsqueda por significado, volvé a cargar los documentos. Hasta entonces se encuentran solo por palabras.
+- Si Gemini no responde al cargar o corregir un documento, o si cambiás el motor de búsqueda por significado, ese documento se encuentra solo por palabras hasta que se completa solo. Se intenta al arrancar y cada 10 minutos.
 
 ## Desarrollo
 

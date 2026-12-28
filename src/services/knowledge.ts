@@ -13,11 +13,6 @@ export type SearchMode = 'hybrid' | 'keyword';
 
 const RRF_K = 60;
 
-/** Dos títulos son el mismo aunque cambien tildes, mayúsculas o signos. */
-function titleKey(title: string): string {
-  return title.normalize('NFD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
-}
-
 export class KnowledgeService {
   constructor(private db: VectorDatabase, private embeddings: EmbeddingProvider | null) {}
 
@@ -58,7 +53,24 @@ export class KnowledgeService {
   }
 
   public listDocuments(tenantId: string): DocumentSummary[] {
-    return this.db.listDocuments(tenantId);
+    return this.db.listDocuments(tenantId, this.activeModel);
+  }
+
+  private get activeModel(): string | null {
+    return this.embeddings && this.embeddings.available?.() !== false ? this.embeddings.model : null;
+  }
+
+  /** Calcula los vectores que faltan: el motor no respondió al cargar el documento, o se cambió de motor. */
+  public async completePending(): Promise<void> {
+    const model = this.activeModel;
+    if (!model) return;
+    for (const { tenantId, documentId } of this.db.listPendingDocuments(model)) {
+      const chunks = this.db.listPendingChunks(tenantId, documentId, model);
+      if (chunks.length === 0) continue; // Se corrigió o se borró mientras tanto.
+      const vectors = await this.tryEmbed(chunks, 'document');
+      if (!vectors) return; // Sigue sin responder: se prueba de nuevo más tarde.
+      this.db.saveEmbeddings(model, chunks.map(({ chunkId }, i) => ({ chunkId, vector: vectors[i]! })));
+    }
   }
 
   public getDocument(tenantId: string, documentId: string): StoredDocument | undefined {
@@ -68,7 +80,7 @@ export class KnowledgeService {
   /** El título puede cambiar después de cargado, así que no alcanza con comparar el documentId. */
   public findByTitle(tenantId: string, title: string): DocumentSummary | undefined {
     const key = titleKey(title);
-    return this.db.listDocuments(tenantId).find(doc => titleKey(doc.title) === key);
+    return this.listDocuments(tenantId).find(doc => titleKey(doc.title) === key);
   }
 
   /** true si ese título pasaría a ser el de otro documento. Los repetidos de antes se pueden seguir corrigiendo. */
@@ -108,3 +120,8 @@ export const knowledgeService = new KnowledgeService(
   dbInstance,
   createEmbeddingProvider(process.env, () => aiSettings.apiKey)
 );
+
+/** Dos títulos son el mismo aunque cambien tildes, mayúsculas o signos. */
+function titleKey(title: string): string {
+  return title.normalize('NFD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+}

@@ -255,6 +255,83 @@ describe('piezas internas', () => {
     }
   });
 
+  describe('documentos cargados mientras el motor no respondía', () => {
+    /** Motor de mentira que se puede apagar. Anota qué textos le pidieron. */
+    const setup = () => {
+      const engine = {
+        model: 'm1', down: true, asked: [] as string[],
+        async embed(inputs: { text: string }[]) {
+          if (engine.down) throw new Error('sin conexión');
+          engine.asked.push(...inputs.map(i => i.text));
+          return inputs.map(() => Float32Array.from([1, 0]));
+        }
+      };
+      const db = new modules.db.VectorDatabase();
+      const service = new modules.knowledge.KnowledgeService(db, engine);
+      const pending = (tenantId = 't1') => service.listDocuments(tenantId)
+        .filter((d: any) => d.semanticPending).map((d: any) => d.documentId);
+      const semantic = (tenantId = 't1') => db.searchByVector(tenantId, engine.model, Float32Array.from([1, 0]), 10)
+        .map((r: any) => r.documentId).sort();
+      return { engine, db, service, pending, semantic };
+    };
+
+    it('se completan solos cuando vuelve, sin volver a pedir lo que ya estaba', async () => {
+      const { engine, db, service, pending, semantic } = setup();
+      await service.indexDocument('t1', 'd1', 'Uno', 'Primer documento.');
+      await service.indexDocument('t2', 'd2', 'Dos', 'Segundo documento.');
+      assert.deepEqual([pending('t1'), pending('t2')], [['d1'], ['d2']]);
+
+      await service.completePending();
+      assert.deepEqual(pending(), ['d1']);
+
+      engine.down = false;
+      await service.completePending();
+      assert.deepEqual([pending('t1'), pending('t2')], [[], []]);
+      assert.deepEqual([semantic('t1'), semantic('t2')], [['d1'], ['d2']]);
+      assert.equal(engine.asked.length, 2);
+      await service.completePending();
+      assert.equal(engine.asked.length, 2);
+      db.close();
+    });
+
+    it('si el documento se corrige mientras se completa, no queda nada del texto viejo', async () => {
+      const { engine, db, service, pending, semantic } = setup();
+      await service.indexDocument('t1', 'd1', 'Uno', 'Texto viejo.');
+      const embed = engine.embed;
+      engine.embed = async inputs => {
+        engine.embed = embed;
+        await service.indexDocument('t1', 'd1', 'Uno', 'Texto nuevo.'); // el motor todavía falla
+        return inputs.map(() => Float32Array.from([1, 0]));
+      };
+      await service.completePending();
+      assert.deepEqual(semantic(), []);
+      assert.deepEqual(pending(), ['d1']);
+      db.close();
+    });
+
+    it('al cambiar de motor se completan con el nuevo', async () => {
+      const { engine, db, service, pending } = setup();
+      engine.down = false;
+      await service.indexDocument('t1', 'd1', 'Uno', 'Primer documento.');
+      engine.model = 'm2';
+      assert.deepEqual(pending(), ['d1']);
+      await service.completePending();
+      assert.deepEqual(pending(), []);
+      db.close();
+    });
+
+    it('sin motor configurado no hay nada pendiente', async () => {
+      const db = new modules.db.VectorDatabase();
+      for (const engine of [null, { model: 'm1', available: () => false, embed: async () => assert.fail('no se tiene que llamar') }]) {
+        const service = new modules.knowledge.KnowledgeService(db, engine);
+        await service.indexDocument('t1', 'd1', 'Uno', 'Primer documento.');
+        await service.completePending();
+        assert.equal(service.listDocuments('t1')[0].semanticPending, false);
+      }
+      db.close();
+    });
+  });
+
   it('Gemini recibe un texto por contenido y devuelve un vector para cada uno', async () => {
     const http = await import('node:http');
     let received: any;

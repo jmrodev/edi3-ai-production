@@ -11,6 +11,7 @@
 - **Dado** un título que ya tiene otro documento del grupo, **cuando** guardo, **entonces** recibo 409 y no se pisa ninguno.
 - **Dado** un documento al que le cambié el título, **cuando** cargo otro con el título viejo, **entonces** quedan los dos.
 - **Dada** una clave con `leer=`, **cuando** intenta corregir, **entonces** recibe 403.
+- **Dado** que Gemini no respondió al cargar o corregir, **cuando** vuelve, **entonces** la búsqueda por significado de ese documento se completa sola, y mientras tanto la pantalla lo avisa.
 
 ## Decisiones
 

@@ -27,7 +27,7 @@ export const DEMO_PAGE = `<!DOCTYPE html>
   #respuesta { white-space: pre-wrap; }
   details { margin: .5rem 0; }
   details p { white-space: pre-wrap; margin: .25rem 0 0 1rem; }
-  nav { display: flex; gap: .25rem; border-bottom: 1px solid #7d8a86; margin: 1rem 0; }
+  nav { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid #7d8a86; margin: 1rem 0; }
   nav button { margin: 0; background: none; color: #1f5f4f; border-radius: 4px 4px 0 0; }
   nav button[aria-pressed="true"] { background: #1f5f4f; color: #fff; }
   ol { padding-left: 1.25rem; }
@@ -242,6 +242,12 @@ async function list() {
         await list();
         return 'Borrado: ' + doc.title;
       }, $('estado')));
+    if (doc.semanticPending) {
+      const note = document.createElement('span');
+      note.className = 'aviso';
+      note.textContent = 'Por ahora se encuentra solo por palabras, porque la IA no respondió. Se completa solo en unos minutos.';
+      item.append(note);
+    }
     return item;
   }));
   return documents.length ? '' : 'Todavía no hay documentos en este grupo.';
@@ -439,8 +445,7 @@ $('revisar').addEventListener('submit', event => {
     closeDraft();
     if (editing?.id === result.documentId) closeDocument();
     await Promise.all([list(), listDrafts()]);
-    $('estado-subir').textContent = 'Listo: «' + title + '» ya se usa.' + (result.searchMode === 'keyword'
-      ? ' Por ahora se encuentra solo por palabras, porque Gemini no respondió. Para completarlo, subilo de nuevo más tarde.' : '');
+    $('estado-subir').textContent = 'Listo: «' + title + '» ya se usa.';
     return '';
   });
 });

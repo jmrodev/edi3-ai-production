@@ -530,7 +530,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [documentId, title, chunks, updatedAt]
+                      required: [documentId, title, chunks, updatedAt, semanticPending]
                       properties:
                         documentId:
                           type: string
@@ -541,6 +541,9 @@ paths:
                         updatedAt:
                           type: string
                           format: date-time
+                        semanticPending:
+                          type: boolean
+                          description: true si por ahora se encuentra solo por palabras. Se completa solo cuando el motor de embeddings responde.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
