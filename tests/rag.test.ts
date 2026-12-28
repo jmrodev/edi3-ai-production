@@ -267,6 +267,18 @@ describe('piezas internas', () => {
     db.close();
   });
 
+  it('acepta por palabras aunque el significado no distinga nada', async () => {
+    const flat = { model: 'plano', embed: async (inputs: any[]) => inputs.map(() => Float32Array.from([1, 0])) };
+    const db = new modules.db.VectorDatabase();
+    const service = new modules.knowledge.KnowledgeService(db, flat);
+    await service.indexDocument('t1', 'aranceles', 'Aranceles', 'Consulta | 5000');
+    await service.indexDocument('t1', 'visitas', 'Visitas', 'Las visitas son de 16 a 18.');
+    await service.indexDocument('t1', 'cartel', 'Cartel', 'Guardia nocturna: interno 402');
+    const { results } = await service.search('t1', '¿Cuánto sale la consulta?', 5);
+    assert.deepEqual(results.map((r: any) => r.documentId), ['aranceles']);
+    db.close();
+  });
+
   it('un documento sin vector se encuentra por palabras aunque el motor haya vuelto', async () => {
     let down = true;
     const engine = {

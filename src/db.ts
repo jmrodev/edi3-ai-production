@@ -50,7 +50,7 @@ const STOPWORDS = new Set((
   'a al algo ante asi aun cada como con contra cual cuales cuando cuanto cuanta cuantos cuantas de del desde donde dos e el ella ellos ' +
   'en entre era es esa ese eso esta estan estar este esto fue ha hace hacer hacia han hasta hay la las le les lo los mas me mi mis muy ' +
   'ni no nos o otra otro para pero por porque puede puedo que quien se sea ser si sin sobre son su sus te tengo tiene toda todo tu un una uno y ya yo ' +
-  'hola buenas buenos gracias favor quiero queria quisiera necesito saber consulta consultar algo tambien ahi alli aca ahora bien ' +
+  'hola buenas buenos gracias favor quiero queria quisiera necesito saber algo tambien ahi alli aca ahora bien ' +
   'tienen tenes tenemos tenia pueden podes podemos podria seria estoy estas estamos vos usted ustedes ' +
   'an and are at be by can do does for from how i in is it my of on or the this to was what when where which who why will with you your'
 ).split(' '));
@@ -248,7 +248,8 @@ export class VectorDatabase {
     let all = 0;
     for (const term of terms) {
       const ids = chunksWith.all(term, tenantId) as number[];
-      const weight = 1 + Math.log((total + 1) / (ids.length + 1));
+      // Una palabra que no está en ningún documento suele ser relleno o un sinónimo: pesa lo mínimo.
+      const weight = ids.length === 0 ? 1 : 1 + Math.log((total + 1) / (ids.length + 1));
       all += weight;
       for (const id of ids) if (found.has(id)) found.set(id, found.get(id)! + weight);
     }
