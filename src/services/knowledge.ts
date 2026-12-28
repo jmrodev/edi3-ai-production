@@ -56,6 +56,10 @@ export class KnowledgeService {
     return this.db.listDocuments(tenantId);
   }
 
+  public listTenants(): string[] {
+    return this.db.listTenants();
+  }
+
   public deleteDocument(tenantId: string, documentId: string): boolean {
     return this.db.deleteDocument(tenantId, documentId);
   }

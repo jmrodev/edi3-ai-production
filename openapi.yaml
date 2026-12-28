@@ -83,6 +83,27 @@ paths:
               schema:
                 type: string
 
+  /api/v1/me:
+    get:
+      summary: Qué puede hacer la clave
+      responses:
+        '200':
+          description: Proyectos visibles y si la clave es de administrador
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [admin, projects]
+                properties:
+                  admin:
+                    type: boolean
+                  projects:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /api/v1/admin/ai:
     get:
       summary: Ver el modelo y si hay clave cargada
