@@ -228,6 +228,11 @@ export class VectorDatabase {
     `).all(tenantId) as DocumentSummary[];
   }
 
+  public listTenants(): string[] {
+    return (this.db.prepare('SELECT DISTINCT tenant_id AS id FROM knowledge_documents ORDER BY tenant_id').all() as { id: string }[])
+      .map(row => row.id);
+  }
+
   public deleteDocument(tenantId: string, documentId: string): boolean {
     return this.db.prepare(
       'DELETE FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?'

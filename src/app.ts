@@ -128,6 +128,13 @@ export function buildApp() {
     return metricsService.getMetrics();
   });
 
+  // Qué puede hacer la clave: con esto la página no pide escribir el proyecto.
+  app.get('/api/v1/me', async (request) => {
+    const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
+    const admin = Boolean(tenants?.has('*'));
+    return { admin, projects: !tenants || admin ? knowledgeService.listTenants() : [...tenants].sort() };
+  });
+
   // Clave y modelo de Gemini. La clave entra, pero no vuelve a salir.
   app.get('/api/v1/admin/ai', async () => aiSettings.describe());
 

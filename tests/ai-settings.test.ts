@@ -60,6 +60,13 @@ describe('configuración de la IA por API', () => {
     assert.equal((await open.inject({ method: 'GET', url: '/api/v1/admin/ai' })).statusCode, 403);
   });
 
+  it('dice qué proyectos ve cada clave', async () => {
+    const me = async (key: string) => (await app.inject({ url: '/api/v1/me', headers: { 'x-api-key': key } })).json();
+    assert.deepEqual(await me('tienda'), { admin: false, projects: ['tienda'] });
+    assert.equal((await me('maestra')).admin, true);
+    assert.equal((await app.inject({ url: '/api/v1/me' })).statusCode, 401);
+  });
+
   it('no guarda una clave que Google rechaza, ni la repite', async () => {
     const res = await call('PUT', { apiKey: BAD_KEY });
     assert.equal(res.status, 400);

@@ -137,7 +137,7 @@ curl -X PUT -H "x-api-key: $CLAVE_MAESTRA" -H 'content-type: application/json' \
 curl -X DELETE -H "x-api-key: $CLAVE_MAESTRA" http://localhost:8000/api/v1/admin/ai              # volver al .env
 ```
 
-Lo mismo se puede hacer desde la página `/probar`, en **Modelo y clave de Gemini (administrador)**.
+Lo mismo se puede hacer desde la página `/probar`, en la pestaña **Configurar IA**.
 
 Vale para todos los proyectos. La clave se comprueba contra Google, se guarda en la base (sin cifrar, igual que en el `.env`: cuidá las copias de seguridad) y nunca se devuelve.
 
