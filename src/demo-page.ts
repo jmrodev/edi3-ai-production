@@ -188,6 +188,7 @@ $('preguntar').addEventListener('submit', event => {
     if (data.ok !== false) { showSources(data.sources); return data.answer; }
     const found = await api('POST', '/api/v1/knowledge/search', { tenantId, query: question });
     showSources(found.results);
+    if (!found.results.length) return 'No hay un motor de IA disponible y la búsqueda no encontró nada relacionado.';
     return 'No hay un motor de IA disponible. Estos son los fragmentos que encontró la búsqueda:';
   });
 });

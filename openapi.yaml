@@ -385,7 +385,10 @@ paths:
   /api/v1/knowledge/search:
     post:
       summary: Buscar fragmentos relacionados con una consulta
-      description: No usa IA generativa. Combina búsqueda por palabras y, si hay motor de embeddings, por significado.
+      description: >-
+        No usa IA generativa. Combina búsqueda por palabras y, si hay motor de embeddings, por significado.
+        Descarta los fragmentos que no tienen que ver con la consulta: ante un saludo o un tema que no está
+        en los documentos, results vuelve vacío.
       requestBody:
         required: true
         content:
