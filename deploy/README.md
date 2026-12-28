@@ -103,7 +103,7 @@ El servicio hace solo una copia por día y guarda las últimas 7, con Docker y c
 
 Esas copias sirven si se borró o se cambió algo por error. **Si se rompe el disco, se pierden con todo lo demás**: por eso conviene [llevarlas a otra computadora](#llevarla-a-otra-computadora).
 
-Cada copia incluye los documentos, los archivos por revisar y la clave de Gemini si la cargaste desde la pantalla: guardala en un lugar privado. No incluye el archivo con las claves de las apps (`.env` o `rag-enchufable.env`): guardá una copia aparte.
+Cada copia incluye los documentos, los archivos por revisar y la clave de Gemini si la cargaste desde la pantalla: guardala en un lugar privado. No incluye las preguntas anotadas, a propósito, ni el archivo con las claves de las apps (`.env` o `rag-enchufable.env`): guardá una copia aparte.
 
 En los comandos que siguen, con Podman va `podman` en lugar de `docker`.
 

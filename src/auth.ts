@@ -4,6 +4,15 @@ const ALL_TENANTS = '*';
 const READ_ONLY = 'leer=';
 const digest = (key: string) => createHash('sha256').update(key).digest('hex');
 
+export interface AppKey {
+  /** Identifica a la clave sin revelarla. */
+  app: string;
+  /** Últimos 4 caracteres, o null si la clave es corta y mostrarían demasiado. */
+  keyHint: string | null;
+  projects: string[];
+  readOnly: boolean;
+}
+
 /**
  * Claves de acceso por proyecto, desde API_KEYS:
  *   API_KEYS="clave1:proyecto-a|proyecto-b,clave2:*,clave3:leer=proyecto-a"
@@ -13,6 +22,7 @@ const digest = (key: string) => createHash('sha256').update(key).digest('hex');
 export class ApiKeys {
   private tenantsByKey = new Map<string, Set<string>>();
   private readOnlyKeys = new Set<string>();
+  private apps = new Map<string, AppKey>();
 
   constructor(config = '') {
     for (const entry of config.split(',').map(e => e.trim()).filter(Boolean)) {
@@ -28,6 +38,8 @@ export class ApiKeys {
       }
       this.tenantsByKey.set(digest(key), new Set(tenants));
       if (readOnly) this.readOnlyKeys.add(digest(key));
+      const app = digest(key).slice(0, 12);
+      this.apps.set(app, { app, keyHint: key.length >= 16 ? key.slice(-4) : null, projects: tenants, readOnly });
     }
   }
 
@@ -38,6 +50,15 @@ export class ApiKeys {
   /** Proyectos habilitados para la clave, o undefined si la clave no existe. */
   tenantsFor(key: string | undefined): Set<string> | undefined {
     return key ? this.tenantsByKey.get(digest(key)) : undefined;
+  }
+
+  /** Con qué nombre se anota el uso de la clave, o undefined si no existe. */
+  appFor(key: string | undefined): string | undefined {
+    return this.tenantsFor(key) && digest(key!).slice(0, 12);
+  }
+
+  listApps(): AppKey[] {
+    return [...this.apps.values()];
   }
 
   canWrite(key: string | undefined): boolean {

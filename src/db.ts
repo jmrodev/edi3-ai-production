@@ -53,6 +53,27 @@ export interface Draft extends DraftSummary {
   content: string;
 }
 
+/** Tope de una clave. null: sin tope. */
+export interface AppLimits {
+  name: string | null;
+  dailyQueries: number | null;
+  monthlyUsd: number | null;
+}
+
+export interface UsageTotals {
+  queries: number;
+  notFound: number;
+  /** Pedidos que no se atendieron por el tope. */
+  rejected: number;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+}
+
+const USAGE_COLUMNS = {
+  queries: 'queries', notFound: 'not_found', rejected: 'rejected', tokensIn: 'tokens_in', tokensOut: 'tokens_out', costUsd: 'cost_usd'
+} as const;
+
 const DRAFT_COLUMNS = `id, filename, type, title, status, note, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS createdAt`;
 
 const STOPWORDS = new Set((
@@ -150,6 +171,26 @@ export class VectorDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_drafts_tenant ON document_drafts(tenant_id);
 
+      -- Uso por clave y por día. Solo números: las preguntas van en otro archivo (query-log.ts).
+      CREATE TABLE IF NOT EXISTS app_usage (
+        day TEXT NOT NULL,
+        app TEXT NOT NULL,
+        queries INTEGER NOT NULL DEFAULT 0,
+        not_found INTEGER NOT NULL DEFAULT 0,
+        rejected INTEGER NOT NULL DEFAULT 0,
+        tokens_in INTEGER NOT NULL DEFAULT 0,
+        tokens_out INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, app)
+      );
+
+      CREATE TABLE IF NOT EXISTS app_limits (
+        app TEXT PRIMARY KEY,
+        name TEXT,
+        daily_queries INTEGER,
+        monthly_usd REAL
+      );
+
       -- Índice de palabras, sin distinguir tildes. rowid = knowledge_chunks.id
       CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
         title, content, tokenize = 'unicode61 remove_diacritics 2'
@@ -189,6 +230,44 @@ export class VectorDatabase {
 
   public clearSettings(): void {
     this.db.prepare('DELETE FROM app_settings').run();
+  }
+
+  public addUsage(day: string, app: string, changes: Partial<UsageTotals>): void {
+    const fields = (Object.keys(USAGE_COLUMNS) as (keyof UsageTotals)[]).filter(field => changes[field]);
+    if (fields.length === 0) return;
+    const columns = fields.map(field => USAGE_COLUMNS[field]);
+    this.db.prepare(`
+      INSERT INTO app_usage (day, app, ${columns.join(', ')}) VALUES (?, ?, ${columns.map(() => '?').join(', ')})
+      ON CONFLICT(day, app) DO UPDATE SET ${columns.map(name => `${name} = ${name} + excluded.${name}`).join(', ')}
+    `).run(day, app, ...fields.map(field => changes[field]));
+  }
+
+  /** Suma por clave de los días que empiezan con `period`: "2026-12-28" es un día y "2026-12" un mes. */
+  public usageByApp(period: string): Map<string, UsageTotals> {
+    const sums = Object.entries(USAGE_COLUMNS).map(([field, column]) => `SUM(${column}) AS ${field}`).join(', ');
+    const rows = this.db.prepare(
+      `SELECT app, ${sums} FROM app_usage WHERE day >= ? AND day < ? GROUP BY app`
+    ).all(period, `${period}~`) as (UsageTotals & { app: string })[];
+    return new Map(rows.map(({ app, ...totals }) => [app, totals]));
+  }
+
+  public getLimits(app: string): AppLimits | undefined {
+    return this.db.prepare(
+      'SELECT name, daily_queries AS dailyQueries, monthly_usd AS monthlyUsd FROM app_limits WHERE app = ?'
+    ).get(app) as AppLimits | undefined;
+  }
+
+  public saveLimits(app: string, { name, dailyQueries, monthlyUsd }: AppLimits): void {
+    this.db.prepare('INSERT OR REPLACE INTO app_limits (app, name, daily_queries, monthly_usd) VALUES (?, ?, ?, ?)')
+      .run(app, name, dailyQueries, monthlyUsd);
+  }
+
+  /** true si la palabra aparece en algún documento del grupo. */
+  public mentions(tenantId: string, word: string): boolean {
+    return this.db.prepare(`
+      SELECT 1 FROM knowledge_fts f JOIN knowledge_chunks c ON c.id = f.rowid
+      WHERE knowledge_fts MATCH ? AND c.tenant_id = ? LIMIT 1
+    `).get(`"${word.replace(/"/g, '')}"`, tenantId) !== undefined;
   }
 
   public upsertDocument(

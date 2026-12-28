@@ -4,6 +4,7 @@ import { MAX_REVIEWED_CONTENT } from '../schemas.js';
 import { aiService } from './ai.js';
 import { detectType, ExtractError, extractText, type ImageReader } from './extract.js';
 import { knowledgeService, type KnowledgeService } from './knowledge.js';
+import { usageService } from './usage.js';
 
 export class DraftError extends Error {
   constructor(public statusCode: number, public code: string, message: string) {
@@ -101,7 +102,9 @@ export class DraftService {
   }
 
   private enqueue(tenantId: string, id: string): void {
-    this.queue = this.queue.then(() => this.process(tenantId, id)).catch(err => {
+    // Se lee más tarde, pero el gasto es de la clave que subió el archivo.
+    const app = usageService.currentApp;
+    this.queue = this.queue.then(() => usageService.runAs(app, () => this.process(tenantId, id))).catch(err => {
       console.error('[rag] Error al procesar un borrador:', err.message);
     });
   }

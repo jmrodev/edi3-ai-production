@@ -3,6 +3,7 @@ import { BATCH_SIZE } from './embeddings.js';
 import { createChunks } from '../chunking.js';
 import { aiSettings } from './ai-settings.js';
 import { createEmbeddingProvider, type EmbeddingInput, type EmbeddingProvider, type EmbeddingPurpose } from './embeddings.js';
+import { SERVICE_APP, usageService } from './usage.js';
 import { BACKGROUND_QUERIES, isSmallTalk, keywordRelevance, semanticRelevance } from './relevance.js';
 
 export interface SearchResult extends RetrievedChunk {
@@ -147,7 +148,8 @@ export class KnowledgeService {
     const wait = Math.max(this.embeddings?.waitMs?.() ?? 0, backoff) * (1 + Math.random() / 10);
     clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
-      this.completePending().catch(err => console.error('[rag] Error al completar la búsqueda por significado:', err.message));
+      // El temporizador hereda la clave de quien lo programó, pero este trabajo es del servicio.
+      usageService.runAs(SERVICE_APP, () => this.completePending()).catch(err => console.error('[rag] Error al completar la búsqueda por significado:', err.message));
     }, Math.min(wait, MAX_TIMER_MS));
     this.retryTimer.unref();
   }

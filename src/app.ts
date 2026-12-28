@@ -12,7 +12,10 @@ import {
   DraftParamsSchema,
   DraftUploadQuerySchema,
   DraftUpdateSchema,
-  DraftApproveQuerySchema
+  DraftApproveQuerySchema,
+  AppLimitsSchema,
+  AppParamsSchema,
+  QueryLogQuerySchema
 } from './schemas.js';
 import { aiSettings, AiSettingsError, AiSettingsSchema } from './services/ai-settings.js';
 import { ApiKeys } from './auth.js';
@@ -23,6 +26,9 @@ import { knowledgeService } from './services/knowledge.js';
 import { aiService } from './services/ai.js';
 import type { AIAnalysisResult, InferenceUnavailable } from './services/ai.js';
 import { metricsService } from './services/metrics.js';
+import { queryLog, type QueryOutcome } from './services/query-log.js';
+import { isSmallTalk } from './services/relevance.js';
+import { LimitError, OPEN_APP, usageService } from './services/usage.js';
 
 const startTime = Date.now();
 
@@ -33,6 +39,8 @@ const PUBLIC_PATHS = new Set(['/health', '/probar']);
 const READ_ROUTES = new Set([
   '/api/v1/knowledge/search', '/api/v1/ask', '/api/v1/inbound-message', '/api/v1/patient-message'
 ]);
+/** Gastan IA sin ser consultas: se frenan con el tope de dinero. Guardar una corrección nunca se frena. */
+const SPENDING_ROUTES = new Set(['/api/v1/drafts', '/api/v1/drafts/:draftId/retry', '/api/v1/knowledge/documents']);
 /** Los borradores todavía no están aprobados: no los ve una app que solo consulta. */
 const DRAFTS_ROUTE = '/api/v1/drafts';
 
@@ -61,16 +69,25 @@ export function buildApp() {
 
   app.register(cors, { origin: true });
 
-  // Rate Limiting: RATE_LIMIT_MAX peticiones por minuto por IP (120 por defecto) para frenar DoS / Denial of Wallet
+  /** Con qué clave se anota el uso de este pedido. */
+  const appOf = (request: FastifyRequest) => apiKeys.appFor(apiKeyFrom(request.headers)) ?? OPEN_APP;
+
+  // Rate Limiting: RATE_LIMIT_MAX peticiones por minuto por clave, o por IP si no hay
+  // clave válida (120 por defecto), para frenar DoS / Denial of Wallet
   app.register(rateLimit, {
+    global: false,
+    allowList: request => request.routeOptions.url === '/health',
     max: Number(process.env.RATE_LIMIT_MAX) || 120,
     timeWindow: '1 minute',
+    keyGenerator: request => apiKeys.appFor(apiKeyFrom(request.headers)) ?? request.ip,
     errorResponseBuilder: (_request: any, context: any) => ({
       statusCode: 429,
       error: 'Too Many Requests',
       message: `Límite de tasa excedido. Máximo permitido: ${context.max} peticiones por ${context.after}.`
     })
   });
+  // El plugin solo alcanza a las rutas que se declaran después de que carga, y acá se declaran antes. Un hook vale para todas.
+  app.after(() => app.addHook('onRequest', app.rateLimit()));
 
   // Hook global de observabilidad
   app.addHook('onRequest', async (request) => {
@@ -113,8 +130,36 @@ export function buildApp() {
     if (tenants && outsideTenant(tenants, request.body)) return forbidden(reply, 'La clave no tiene acceso a ese tenantId.');
   });
 
+  // Va último y con callback: así todo lo que haga la ruta queda a nombre de su clave.
+  app.addHook('preHandler', (request, _reply, done) => {
+    if (request.method === 'POST' && SPENDING_ROUTES.has(request.routeOptions.url || '')) {
+      try {
+        usageService.admitSpending(appOf(request));
+      } catch (err) {
+        return done(err as Error);
+      }
+    }
+    usageService.runAs(appOf(request), done);
+  });
+
+  /** Una consulta: controla el tope, la cuenta y anota la pregunta con su resultado. */
+  const consult = async <T>(
+    request: FastifyRequest, tenantId: string, question: string,
+    task: () => Promise<T>, describe: (result: T) => { outcome: QueryOutcome; documents: string[] }
+  ): Promise<T> => {
+    const appId = appOf(request);
+    usageService.admitQuery(appId);
+    const result = await task();
+    const { outcome, documents } = describe(result);
+    // Un saludo no es algo que falte en los documentos.
+    if (outcome === 'not_found' && isSmallTalk(question)) return result;
+    if (outcome === 'not_found') usageService.recordNotFound(appId);
+    queryLog.record({ app: appId, tenantId, question, outcome, documents });
+    return result;
+  };
+
   app.setErrorHandler((error: any, request, reply) => {
-    if (error instanceof AiSettingsError || error instanceof DraftError) {
+    if (error instanceof AiSettingsError || error instanceof DraftError || error instanceof LimitError) {
       return reply.status(error.statusCode).send({ error: error.code, message: error.message });
     }
     if (error.statusCode === 429) {
@@ -188,6 +233,35 @@ export function buildApp() {
     const settings = await aiSettings.reset();
     knowledgeService.retryNow();
     return settings;
+  });
+
+  // Uso y tope de cada clave
+  app.get('/api/v1/admin/usage', async () => ({
+    ...usageService.describe(apiKeys.listApps()), queryLogDays: queryLog.days
+  }));
+
+  app.put('/api/v1/admin/usage/:app', async (request, reply) => {
+    const params = AppParamsSchema.safeParse(request.params);
+    if (!params.success) return badRequest(reply, params.error);
+    const body = AppLimitsSchema.safeParse(request.body);
+    if (!body.success) return badRequest(reply, body.error);
+    if (!apiKeys.listApps().some(key => key.app === params.data.app)) {
+      return reply.status(404).send({ error: 'NOT_FOUND', message: 'Esa clave no existe.' });
+    }
+    usageService.saveLimits(params.data.app, body.data);
+    return body.data;
+  });
+
+  // Preguntas anotadas, de la más nueva a la más vieja
+  app.get('/api/v1/admin/queries', async (request, reply) => {
+    const query = QueryLogQuerySchema.safeParse(request.query);
+    if (!query.success) return badRequest(reply, query.error);
+    return { queries: queryLog.list(query.data) };
+  });
+
+  app.delete('/api/v1/admin/queries', async (_request, reply) => {
+    queryLog.clear();
+    return reply.status(204).send();
   });
 
   // Ingestión dinámica de RAG (Vector Database con aislamiento multitenant)
@@ -308,7 +382,10 @@ export function buildApp() {
     const body = SearchRequestSchema.safeParse(request.body);
     if (!body.success) return badRequest(reply, body.error);
     const { tenantId, query, limit } = body.data;
-    const { results, searchMode } = await knowledgeService.search(tenantId, query, limit);
+    const { results, searchMode } = await consult(
+      request, tenantId, query, () => knowledgeService.search(tenantId, query, limit),
+      found => ({ outcome: found.results.length ? 'found' : 'not_found', documents: found.results.map(r => r.title) })
+    );
     return { results: results.map(({ chunkId, ...result }) => result), searchMode };
   });
 
@@ -316,12 +393,12 @@ export function buildApp() {
   app.post('/api/v1/ask', async (request, reply) => {
     const body = AskRequestSchema.safeParse(request.body);
     if (!body.success) return badRequest(reply, body.error);
-    const result = await aiService.ask(body.data);
-    if ('ok' in result) {
-      metricsService.recordAIUsage('inference-unavailable', body.data.question, '');
-    } else if (result.engineUsed) {
-      metricsService.recordAIUsage(result.engineUsed, body.data.question, result.answer);
-    }
+    const result = await consult(request, body.data.tenantId, body.data.question, () => aiService.ask(body.data), answer =>
+      'ok' in answer
+        ? { outcome: 'unavailable', documents: [] }
+        : { outcome: answer.found ? 'found' : 'not_found', documents: answer.sources.map(s => s.title) });
+    if ('ok' in result) metricsService.recordEngine('inference-unavailable');
+    else if (result.engineUsed) metricsService.recordEngine(result.engineUsed);
     return result;
   });
 
@@ -404,30 +481,25 @@ export function buildApp() {
     }
 
     // Procesamiento con IA Cascada (Gemini Flash Lite -> Ollama Local)
-    const result = await aiService.processMessage(
-      parseResult.data.tenantId,
-      message,
-      businessContext,
-      parseResult.data.conversationHistory,
-      parseResult.data.toolResult,
-      systemConfig
+    const { tenantId, conversationHistory, toolResult } = parseResult.data;
+    const result = await consult(
+      request, tenantId, message,
+      () => aiService.processMessage(tenantId, message, businessContext, conversationHistory, toolResult, systemConfig),
+      analysis => 'ok' in analysis
+        ? { outcome: 'unavailable', documents: [] }
+        : { outcome: analysis.documents.length ? 'found' : 'not_found', documents: analysis.documents }
     );
 
     // Sin motor de inferencia disponible: el cliente decide la contingencia
     if ('ok' in result && (result as InferenceUnavailable).ok === false) {
       const unavailable = result as InferenceUnavailable;
-      metricsService.recordAIUsage('inference-unavailable', message, '');
+      metricsService.recordEngine('inference-unavailable');
       return reply.status(200).send(unavailable);
     }
 
     const analysis = result as AIAnalysisResult;
 
-    // Registro de consumo de tokens y motor en observabilidad
-    metricsService.recordAIUsage(
-      analysis.engineUsed || 'unknown',
-      message,
-      analysis.suggestedReply
-    );
+    metricsService.recordEngine(analysis.engineUsed || 'unknown');
 
     return reply.status(200).send({
       intent: analysis.intent,

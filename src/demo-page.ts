@@ -41,6 +41,13 @@ export const DEMO_PAGE = `<!DOCTYPE html>
   #borradores li { padding: .5rem 0; border-top: 1px solid #d5dbd9; }
   .aviso { display: block; color: #5a4300; }
   .incompleto { margin-left: .5rem; padding: .1rem .5rem; border: 1px solid #5a4300; border-radius: 4px; color: #5a4300; font-size: .85rem; }
+  .clave-uso { border: 1px solid #7d8a86; border-radius: 4px; padding: .75rem 1rem 1rem; margin: 1rem 0; }
+  .clave-uso h3 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+  .clave-uso p { margin: .25rem 0; }
+  .topes { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0 1rem; align-items: end; }
+  #consultas { list-style: none; padding: 0; }
+  #consultas li { padding: .5rem 0; border-top: 1px solid #d5dbd9; overflow-wrap: anywhere; }
+  #consultas small { display: block; color: #5a6662; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -64,6 +71,7 @@ export const DEMO_PAGE = `<!DOCTYPE html>
     <button type="button" data-tab="preguntas" aria-pressed="true">Preguntar</button>
     <button type="button" data-tab="docs" id="tab-docs" aria-pressed="false">Documentos</button>
     <button type="button" data-tab="ia" id="tab-ia" aria-pressed="false" hidden>Configurar IA</button>
+    <button type="button" data-tab="uso" id="tab-uso" aria-pressed="false" hidden>Uso</button>
   </nav>
 
   <section id="preguntas">
@@ -149,6 +157,26 @@ export const DEMO_PAGE = `<!DOCTYPE html>
       <button id="volver" type="button" class="secundario">Usar la clave original</button>
     </form>
     <p id="estado-admin" aria-live="polite"></p>
+  </section>
+
+  <section id="uso" hidden>
+    <h2>Preguntas</h2>
+    <p id="guardado"></p>
+    <label for="filtro">Mostrar</label>
+    <select id="filtro">
+      <option value="not_found">Las que no encontraron nada</option>
+      <option value="">Todas</option>
+      <option value="unavailable">Las que quedaron sin respuesta porque falló la IA</option>
+    </select>
+    <ul id="consultas"></ul>
+    <button id="mas" type="button" class="secundario" hidden>Ver más</button>
+    <button id="borrar-consultas" type="button" class="peligro" hidden>Borrar todas las preguntas</button>
+    <p id="estado-consultas" aria-live="polite"></p>
+
+    <h2>Claves</h2>
+    <p>El gasto se calcula con los precios de lista de Google. Con una clave de Google gratuita no se paga, pero sirve para comparar. Lo que cada app gaste por su cuenta no aparece acá.</p>
+    <div id="claves"></div>
+    <p id="estado-uso" aria-live="polite"></p>
   </section>
 </div>
 
@@ -499,6 +527,121 @@ $('volver').addEventListener('click', () => run($('volver'), $('estado-admin'), 
   return 'Se volvió a la clave y el modelo originales.';
 }));
 
+// ---- Uso ----
+const number = value => value.toLocaleString('es-AR');
+// Los gastos chicos no se redondean a cero.
+const dollars = value => 'US$ ' + value.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: value && value < 1 ? 4 : 2 });
+const count = value => number(value) + (value === 1 ? ' consulta' : ' consultas');
+const appNames = new Map([['sin-clave', 'Pedidos sin clave']]);
+
+function keyName(app) {
+  if (app.name) return app.name;
+  if (app.kind === 'service') return 'Tareas del propio servicio';
+  if (app.kind === 'open') return 'Pedidos sin clave';
+  const which = app.keyHint ? 'Clave que termina en ' + app.keyHint : 'Clave ' + app.app.slice(0, 4);
+  return app.kind === 'removed' ? which + ' (ya no existe)' : which;
+}
+
+function field(label, value, attributes) {
+  const wrapper = document.createElement('label');
+  const input = Object.assign(document.createElement('input'), attributes, { value: value ?? '' });
+  wrapper.append(label, input);
+  return { wrapper, input };
+}
+
+function keyCard(app) {
+  const card = document.createElement('form');
+  card.className = 'clave-uso';
+  const title = document.createElement('h3');
+  const access = document.createElement('p');
+  const usage = document.createElement('p');
+  title.textContent = keyName(app);
+  if (app.kind === 'key') {
+    access.textContent = (app.projects.includes('*') ? 'Todos los grupos' : 'Grupos: ' + app.projects.join(', ')) + (app.readOnly ? '. Solo consulta.' : '.');
+  }
+  usage.textContent = 'Hoy: ' + count(app.today.queries) + ', ' + dollars(app.today.costUsd)
+    + '. Este mes: ' + count(app.month.queries) + ', ' + number(app.month.notFound) + ' sin encontrar nada, ' + dollars(app.month.costUsd) + '.';
+  card.append(title, access, usage);
+  if (app.month.rejected) {
+    const rejected = document.createElement('p');
+    rejected.className = 'aviso';
+    rejected.textContent = 'Pedidos rechazados por el tope: ' + number(app.today.rejected) + ' hoy, ' + number(app.month.rejected) + ' este mes.';
+    card.append(rejected);
+  }
+  if (app.kind !== 'key') return card;
+
+  const name = field('Nombre', app.name, { maxLength: 60, placeholder: 'por ejemplo: web' });
+  const daily = field('Consultas por día', app.dailyQueries, { type: 'number', min: 0, max: 1000000, step: 1, placeholder: 'sin tope' });
+  const monthly = field('Dólares por mes', app.monthlyUsd, { type: 'number', min: 0, max: 100000, step: 'any', placeholder: 'sin tope' });
+  const fields = document.createElement('div');
+  fields.className = 'topes';
+  fields.append(name.wrapper, daily.wrapper, monthly.wrapper);
+  const save = document.createElement('button');
+  save.textContent = 'Guardar';
+  save.setAttribute('aria-label', 'Guardar ' + keyName(app));
+  const status = document.createElement('p');
+  status.setAttribute('aria-live', 'polite');
+  const limit = input => input.value === '' ? null : Number(input.value);
+  card.append(fields, save, status);
+  card.addEventListener('submit', event => {
+    event.preventDefault();
+    run(save, status, async () => {
+      const saved = await api('PUT', '/api/v1/admin/usage/' + app.app, {
+        name: name.input.value.trim() || null, dailyQueries: limit(daily.input), monthlyUsd: limit(monthly.input)
+      });
+      Object.assign(app, saved);
+      title.textContent = keyName(app);
+      appNames.set(app.app, keyName(app));
+      return 'Guardado. Ya se aplica.';
+    });
+  });
+  return card;
+}
+
+async function loadUsage() {
+  const { apps, queryLogDays } = await api('GET', '/api/v1/admin/usage');
+  for (const app of apps) appNames.set(app.app, keyName(app));
+  $('claves').replaceChildren(...apps.map(keyCard));
+  $('guardado').textContent = queryLogDays
+    ? 'Se borran solas a los ' + queryLogDays + ' días. Antes de guardarlas se tapan teléfonos, documentos, correos y nombres, pero alguno puede escaparse.'
+    : 'Está configurado para no guardar ninguna pregunta.';
+  return '';
+}
+
+let oldest = null; // La última pregunta que está en pantalla
+async function loadQueries(more) {
+  const outcome = $('filtro').value;
+  const { queries } = await api('GET', '/api/v1/admin/queries?limit=50'
+    + (outcome ? '&outcome=' + outcome : '') + (more && oldest ? '&before=' + oldest : ''));
+  if (outcome !== $('filtro').value) return ''; // Se cambió el filtro mientras cargaba.
+  const items = queries.map(query => {
+    const item = document.createElement('li');
+    const detail = document.createElement('small');
+    const result = query.outcome === 'found' ? 'Encontró: ' + query.documents.join(', ')
+      : query.outcome === 'not_found' ? 'No encontró nada' : 'Falló la IA';
+    detail.textContent = [
+      new Date(query.createdAt).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }),
+      appNames.get(query.app) || 'Clave ' + query.app.slice(0, 4), query.tenantId, result
+    ].join(' · ');
+    item.append(query.question, detail);
+    return item;
+  });
+  if (more) $('consultas').append(...items); else $('consultas').replaceChildren(...items);
+  oldest = queries.length ? queries.at(-1).id : oldest;
+  $('mas').hidden = queries.length < 50;
+  $('borrar-consultas').hidden = !$('consultas').children.length;
+  return $('consultas').children.length ? '' : 'No hay ninguna.';
+}
+
+$('filtro').addEventListener('change', () => run(null, $('estado-consultas'), () => loadQueries(false)));
+$('mas').addEventListener('click', () => run($('mas'), $('estado-consultas'), () => loadQueries(true)));
+$('borrar-consultas').addEventListener('click', () => run($('borrar-consultas'), $('estado-consultas'), async () => {
+  if (!confirm('¿Borrar todas las preguntas guardadas, también las que no se ven con este filtro? No se puede deshacer.')) return '';
+  await api('DELETE', '/api/v1/admin/queries');
+  await loadQueries(false);
+  return 'Borradas.';
+}));
+
 function loadDocs() {
   if (!tenant()) return;
   run(null, $('estado'), list);
@@ -512,6 +655,8 @@ function show(tab) {
     $(button.dataset.tab).hidden = !active;
   }
   if (tab === 'docs') loadDocs();
+  // Primero las claves: las preguntas muestran sus nombres.
+  if (tab === 'uso') run(null, $('estado-uso'), loadUsage).then(() => run(null, $('estado-consultas'), () => loadQueries(false)));
   if (tab === 'ia') run(null, $('estado-admin'), async () => showSettings(await admin('GET')));
 }
 for (const button of document.querySelectorAll('nav button')) button.addEventListener('click', () => show(button.dataset.tab));
@@ -551,7 +696,7 @@ async function enter() {
   $('elegir-proyecto').hidden = options.length < 2 && me.projects.length === 1;
   $('proyecto-nuevo').hidden = $('proyecto').value !== NUEVO;
   lastGroup = [$('proyecto').value, ''];
-  $('tab-ia').hidden = !me.admin;
+  $('tab-ia').hidden = $('tab-uso').hidden = !me.admin;
   $('tab-docs').hidden = !me.canWrite;
   sessionStorage.setItem('clave', $('clave').value);
   $('entrar').hidden = true;
