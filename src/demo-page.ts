@@ -73,6 +73,7 @@ export const DEMO_PAGE = `<!DOCTYPE html>
     <input id="clave-gemini" type="password" autocomplete="off" spellcheck="false">
     <label for="modelo">Modelo que responde</label>
     <select id="modelo"></select>
+    <p><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer">Ver qué modelos son gratis y cuánto cuestan (Google, en inglés)</a></p>
     <button>Guardar</button>
     <button id="volver" type="button">Volver a la del servidor</button>
   </form>
