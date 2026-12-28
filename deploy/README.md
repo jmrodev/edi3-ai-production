@@ -72,7 +72,7 @@ Después: `systemctl --user daemon-reload && systemctl --user restart rag-enchuf
 
 Si una versión nueva no responde, `podman auto-update` vuelve a la anterior.
 
-La copia de seguridad es la misma de [más abajo](#copia-de-seguridad), con `podman` en lugar de `docker`.
+La copia de seguridad se hace sola: [cómo guardarla en otra computadora y cómo restaurarla](#copia-de-seguridad).
 
 ## Con Docker
 
@@ -99,11 +99,75 @@ Después de editar `.env`, aplicalo con `docker compose up -d --pull never`.
 
 ## Copia de seguridad
 
-La copia incluye los documentos, los archivos por revisar y la clave de Gemini si la cargaste desde la pantalla: guardala en un lugar privado.
+El servicio hace solo una copia por día y guarda las últimas 7, con Docker y con Podman, sin configurar nada. Quedan en la carpeta `copias` del volumen `rag-datos`, con la fecha en el nombre (en hora UTC).
 
-Los documentos están en el volumen `rag-datos`. Para sacar una copia sin apagar el servicio:
+Esas copias sirven si se borró o se cambió algo por error. **Si se rompe el disco, se pierden con todo lo demás**: por eso conviene [llevarlas a otra computadora](#llevarla-a-otra-computadora).
+
+Cada copia incluye los documentos, los archivos por revisar y la clave de Gemini si la cargaste desde la pantalla: guardala en un lugar privado. No incluye el archivo con las claves de las apps (`.env` o `rag-enchufable.env`): guardá una copia aparte.
+
+En los comandos que siguen, con Podman va `podman` en lugar de `docker`.
+
+| Para | Comando |
+| --- | --- |
+| Ver las copias que hay | `docker exec rag-enchufable node dist/copia.js listar` |
+| Hacer una ahora y guardarla en esta carpeta | `docker exec rag-enchufable node dist/copia.js sacar > copia.db` |
+| Ver si alguna falló | `docker logs rag-enchufable 2>&1 \| grep -i copia` |
+
+### Llevarla a otra computadora
+
+`traer-copia.sh` corre en tu computadora: entra al servidor por `ssh`, trae una copia y guarda las últimas 30 en `~/copias-rag`. No usa ningún servicio de internet.
+
+1. En tu computadora, bajalo:
+
+   ```bash
+   mkdir -p ~/copias-rag
+   curl -fL -o ~/copias-rag/traer-copia.sh https://raw.githubusercontent.com/jmrodev/rag-server/main/deploy/traer-copia.sh
+   chmod +x ~/copias-rag/traer-copia.sh
+   ```
+
+2. Tiene que poder entrar sin escribir la contraseña. Si todavía no es así, creá una llave **sin frase** (Enter en las preguntas) y copiala al servidor:
+
+   ```bash
+   [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519
+   ssh-copy-id usuario@servidor
+   ```
+
+3. Probalo: `~/copias-rag/traer-copia.sh usuario@servidor`
+
+4. Para que se haga solo, agregá a `crontab -e` una línea por servidor:
+
+   ```
+   0 * * * * $HOME/copias-rag/traer-copia.sh usuario@servidor >> $HOME/copias-rag/registro.log 2>&1
+   ```
+
+   Prueba cada hora, pero guarda una sola copia por día: no importa a qué hora prendas la computadora. Si pasan 3 días sin que llegue ninguna, aparece un aviso en la pantalla (necesita `notify-send`, que viene en casi todos los escritorios).
+
+### Restaurar
+
+Lo que había antes de restaurar no se borra: queda en la lista como `antes-de-restaurar-…`, y se puede volver atrás de la misma forma.
+
+1. Elegí la copia. Mientras tanto el servicio sigue andando:
+
+   ```bash
+   # Una de las que hay en el servidor
+   docker exec rag-enchufable node dist/copia.js restaurar rag-2026-12-28.db
+
+   # Una que trajiste a tu computadora
+   ssh usuario@servidor docker exec -i rag-enchufable node dist/copia.js restaurar - < ~/copias-rag/servidor/rag-2026-12-28.db
+   ```
+
+2. Reiniciá el servicio: `docker restart rag-enchufable`, o con Podman `systemctl --user restart rag-enchufable`.
+
+3. Mirá en `/probar` que estén los documentos.
+
+**Si el servicio no arranca** porque la base se dañó, el paso 1 no funciona con `exec`. Usá esto en su lugar, en el servidor, y seguí con el paso 2:
 
 ```bash
-docker exec rag-enchufable node -e "require('better-sqlite3')('/app/data/rag.db').backup('/app/data/copia.db')"
-docker cp rag-enchufable:/app/data/copia.db .
+# Docker
+docker run --rm -i --volumes-from rag-enchufable ghcr.io/jmrodev/rag-enchufable node dist/copia.js restaurar rag-2026-12-28.db
+
+# Podman
+podman run --rm -i -v rag-datos:/app/data ghcr.io/jmrodev/rag-enchufable node dist/copia.js restaurar rag-2026-12-28.db
 ```
+
+**Si es un servidor nuevo**, instalá el servicio, arrancalo y restaurá la copia que tenés en tu computadora.
