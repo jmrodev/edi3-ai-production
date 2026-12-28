@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
 import { after, before, describe, it } from 'node:test';
 import Database from 'better-sqlite3';
 import { createFakeOllama } from './support/fake-ollama.mjs';
@@ -279,6 +281,25 @@ describe('piezas internas', () => {
     db.close();
   });
 
+  it('un modelo puede pedir un mínimo propio', async () => {
+    const angle = (degrees: number) => Float32Array.from([Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)]);
+    // El ruido alterna entre 80 y 100 grados del documento; la búsqueda queda a dos desvíos.
+    const engine = (minDeviations?: number) => ({
+      model: 'prueba', minDeviations,
+      embed: async (inputs: any[], purpose: string) =>
+        inputs.map((_, i) => angle(purpose === 'document' ? 0 : i === 0 ? 69.5 : i % 2 ? 80 : 100))
+    });
+    const db = new modules.db.VectorDatabase();
+    const count = async (minDeviations?: number) => {
+      const service = new modules.knowledge.KnowledgeService(db, engine(minDeviations));
+      await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+      return (await service.search('t1', 'algo distinto', 5)).results.length;
+    };
+    assert.equal(await count(), 1);
+    assert.equal(await count(2.2), 0);
+    db.close();
+  });
+
   it('un documento sin vector se encuentra por palabras aunque el motor haya vuelto', async () => {
     let down = true;
     const engine = {
@@ -464,6 +485,27 @@ describe('piezas internas', () => {
         const waits = requests.slice(1).map((r: any, i: number) => r.at - requests[i].at);
         assert.equal(waits.length, 4);
         [20, 40, 80, 160].forEach((min, i) => assert.ok(waits[i] >= min, `${waits}`));
+      }));
+
+    it('el aviso de límite agotado sale una vez, no en cada búsqueda', async t => {
+      const warn = t.mock.method(console, 'warn', () => {});
+      await withGemini([limit('5s')], async ({ service, requests }) => {
+        for (let i = 0; i < 3; i++) assert.equal((await service.search('t1', 'horario', 5)).searchMode, 'keyword');
+        assert.equal(requests.length, 1);
+        assert.equal(warn.mock.callCount(), 1);
+        assert.match(String(warn.mock.calls[0]!.arguments.join(' ')), /límite de pedidos, se vuelve a probar en 5 s/);
+      });
+    });
+
+    it('medir espera y sigue, en vez de medir solo por palabras', () =>
+      withGemini([limit('0.3s'), limit()], async ({ requests }) => {
+        const child = spawn(process.execPath, ['--import', 'tsx', 'src/medir.ts'], {
+          env: { ...process.env, EMBEDDINGS_PROVIDER: 'gemini', GEMINI_API_KEY: 'prueba' }
+        });
+        const [out, err] = await Promise.all([text(child.stdout), text(child.stderr)]);
+        assert.match(out, /Búsqueda: hybrid \(/);
+        assert.equal(err.match(/se agotó el límite de pedidos/g)!.length, 2);
+        assert.ok(requests.length > 2);
       }));
 
     it('un documento largo avanza por partes: no repite lo que ya entró', () =>

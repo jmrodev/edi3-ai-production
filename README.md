@@ -227,7 +227,7 @@ Con tus documentos, armá un `preguntas.json` con el `documentId` que responde c
 docker exec -i rag-enchufable node dist/medir.js publicos < preguntas.json
 ```
 
-Muestra qué encontró en cada pregunta y un resumen con y sin descarte. Si descarta respuestas correctas, bajá `MIN_RELEVANCE`; si deja pasar cosas que no van, subilo. Cada pregunta hace una consulta al motor de búsqueda por significado.
+Muestra qué encontró en cada pregunta y un resumen con y sin descarte. Si descarta respuestas correctas, bajá `MIN_RELEVANCE`; si deja pasar cosas que no van, subilo. Cada pregunta hace una consulta al motor de búsqueda por significado. Con el uso gratuito de Gemini se agota el límite por minuto: el comando espera y sigue, y mientras tanto el servicio busca solo por palabras.
 
 ## Despliegue automático
 
