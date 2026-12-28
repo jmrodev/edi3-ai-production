@@ -1,5 +1,6 @@
 import { dbInstance, type DocumentSummary, type RetrievedChunk, type VectorDatabase } from '../db.js';
 import { createChunks } from '../chunking.js';
+import { aiSettings } from './ai-settings.js';
 import { createEmbeddingProvider, type EmbeddingInput, type EmbeddingProvider, type EmbeddingPurpose } from './embeddings.js';
 
 export interface SearchResult extends RetrievedChunk {
@@ -61,7 +62,7 @@ export class KnowledgeService {
 
   /** Si el motor de embeddings falla, se sigue con la búsqueda por palabras. */
   private async tryEmbed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose): Promise<Float32Array[] | null> {
-    if (!this.embeddings) return null;
+    if (!this.embeddings || this.embeddings.available?.() === false) return null;
     try {
       return await this.embeddings.embed(inputs, purpose);
     } catch (err: any) {
@@ -71,4 +72,7 @@ export class KnowledgeService {
   }
 }
 
-export const knowledgeService = new KnowledgeService(dbInstance, createEmbeddingProvider());
+export const knowledgeService = new KnowledgeService(
+  dbInstance,
+  createEmbeddingProvider(process.env, () => aiSettings.apiKey)
+);

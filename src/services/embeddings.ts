@@ -10,6 +10,8 @@ export interface EmbeddingInput {
 export interface EmbeddingProvider {
   /** Identifica el espacio vectorial: solo se comparan vectores del mismo modelo. */
   readonly model: string;
+  /** false: todavía no se puede usar (falta la clave). */
+  available?(): boolean;
   embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose): Promise<Float32Array[]>;
 }
 
@@ -49,15 +51,16 @@ async function embedInBatches(
 
 class GeminiEmbeddings implements EmbeddingProvider {
   readonly model = 'gemini-embedding-2';
-  private client: GoogleGenAI;
+  constructor(private apiKey: () => string | undefined) {}
 
-  constructor(apiKey: string) {
-    this.client = new GoogleGenAI({ apiKey, httpOptions: { timeout: TIMEOUT_MS } });
+  available() {
+    return Boolean(this.apiKey());
   }
 
   embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose) {
     return embedInBatches(inputs.map(i => withTaskPrefix(i, purpose)), async batch => {
-      const response = await this.client.models.embedContent({
+      const client = new GoogleGenAI({ apiKey: this.apiKey()!, httpOptions: { timeout: TIMEOUT_MS } });
+      const response = await client.models.embedContent({
         model: this.model,
         // Un Content por texto: con strings sueltos este modelo devuelve un único vector agregado.
         contents: batch.map(text => ({ parts: [{ text }] })),
@@ -98,14 +101,17 @@ class OllamaEmbeddings implements EmbeddingProvider {
  * EMBEDDINGS_PROVIDER: gemini | ollama | none.
  * Sin definir: gemini si hay GEMINI_API_KEY; si no, solo búsqueda por palabras.
  */
-export function createEmbeddingProvider(env: NodeJS.ProcessEnv = process.env): EmbeddingProvider | null {
-  const provider = env.EMBEDDINGS_PROVIDER || (env.GEMINI_API_KEY ? 'gemini' : 'none');
+export function createEmbeddingProvider(
+  env: NodeJS.ProcessEnv = process.env,
+  apiKey: () => string | undefined = () => env.GEMINI_API_KEY
+): EmbeddingProvider | null {
+  // Sin EMBEDDINGS_PROVIDER se usa Gemini apenas haya clave, aunque se cargue después.
+  const provider = env.EMBEDDINGS_PROVIDER || 'gemini';
   switch (provider) {
     case 'none':
       return null;
     case 'gemini':
-      if (!env.GEMINI_API_KEY) throw new Error('EMBEDDINGS_PROVIDER=gemini requiere GEMINI_API_KEY');
-      return new GeminiEmbeddings(env.GEMINI_API_KEY);
+      return new GeminiEmbeddings(apiKey);
     case 'ollama':
       return new OllamaEmbeddings(
         env.OLLAMA_URL || 'http://127.0.0.1:11434',

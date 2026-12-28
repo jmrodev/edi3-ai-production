@@ -55,6 +55,12 @@ export class VectorDatabase {
 
     // Tabla de documentos indexados con partición estricta por tenantId
     this.db.exec(`
+      -- Ajustes del servicio cambiados por API (clave y modelo de Gemini).
+      CREATE TABLE IF NOT EXISTS app_settings (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS knowledge_documents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         tenant_id TEXT NOT NULL,
@@ -106,6 +112,24 @@ export class VectorDatabase {
       JOIN knowledge_documents d ON d.tenant_id = c.tenant_id AND d.document_id = c.document_id
       WHERE c.id NOT IN (SELECT rowid FROM knowledge_fts);
     `);
+  }
+
+  public getSetting(name: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM app_settings WHERE name = ?').get(name) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  public saveSettings(settings: Record<string, string>): void {
+    const save = this.db.prepare(
+      'INSERT INTO app_settings (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value'
+    );
+    this.db.transaction(() => {
+      for (const [name, value] of Object.entries(settings)) save.run(name, value);
+    })();
+  }
+
+  public clearSettings(): void {
+    this.db.prepare('DELETE FROM app_settings').run();
   }
 
   public upsertDocument(

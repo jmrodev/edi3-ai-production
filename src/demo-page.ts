@@ -16,12 +16,16 @@ export const DEMO_PAGE = `<!DOCTYPE html>
   h1 { font-size: 1.5rem; margin: 0 0 1rem; }
   h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
   label { display: block; margin: .75rem 0 .25rem; }
-  input, textarea { width: 100%; box-sizing: border-box; font: inherit; padding: .5rem; border: 1px solid #7d8a86; border-radius: 4px; }
+  input, select, textarea { width: 100%; box-sizing: border-box; font: inherit; padding: .5rem; border: 1px solid #7d8a86; border-radius: 4px; }
   textarea { min-height: 9rem; }
   button { font: inherit; margin-top: .75rem; padding: .5rem 1rem; border: 0; border-radius: 4px; background: #1f5f4f; color: #fff; cursor: pointer; }
   button:disabled { opacity: .6; }
   :focus-visible { outline: 3px solid #d08c1d; outline-offset: 2px; }
   li button { margin: 0 0 0 .5rem; padding: .1rem .5rem; background: #8a2f2f; }
+  summary { cursor: pointer; }
+  #admin { margin-top: 2.5rem; }
+  #admin summary { font-size: 1.1rem; font-weight: 600; }
+  #volver { margin-left: .5rem; background: #5a6662; }
   #respuesta { white-space: pre-wrap; }
   details { margin: .5rem 0; }
   details p { white-space: pre-wrap; margin: .25rem 0 0 1rem; }
@@ -56,13 +60,32 @@ export const DEMO_PAGE = `<!DOCTYPE html>
 <button id="listar" type="button">Actualizar lista</button>
 <ul id="documentos"></ul>
 
+<details id="admin">
+  <summary>Modelo y clave de Gemini (administrador)</summary>
+  <form id="entrar">
+    <label for="clave-admin">Clave de administrador</label>
+    <input id="clave-admin" type="password" autocomplete="off" required>
+    <button>Entrar</button>
+  </form>
+  <form id="ajustes" hidden>
+    <p id="clave-actual"></p>
+    <label for="clave-gemini">Clave nueva de Gemini (vacío: se deja la actual)</label>
+    <input id="clave-gemini" type="password" autocomplete="off" spellcheck="false">
+    <label for="modelo">Modelo que responde</label>
+    <select id="modelo"></select>
+    <button>Guardar</button>
+    <button id="volver" type="button">Volver a la del servidor</button>
+  </form>
+  <p id="estado-admin" aria-live="polite"></p>
+</details>
+
 <script>
 const $ = id => document.getElementById(id);
 $('clave').value = sessionStorage.getItem('clave') || '';
 $('clave').addEventListener('change', () => sessionStorage.setItem('clave', $('clave').value));
 
-async function api(method, path, body) {
-  const headers = { 'x-api-key': $('clave').value };
+async function api(method, path, body, key = $('clave').value) {
+  const headers = { 'x-api-key': key };
   if (body) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, { method, headers, body: body && JSON.stringify(body) });
   const data = res.status === 204 ? null : await res.json();
@@ -137,6 +160,46 @@ async function list() {
   return documents.length ? '' : 'Todavía no hay documentos en este proyecto.';
 }
 $('listar').addEventListener('click', () => run($('listar'), $('estado'), list));
+
+const admin = (method, body) => api(method, '/api/v1/admin/ai', body, $('clave-admin').value);
+let current;
+
+function showSettings(data) {
+  current = data;
+  $('ajustes').hidden = false;
+  $('clave-actual').textContent = data.keyConfigured
+    ? 'Hay una clave cargada, termina en ' + data.keyHint + (data.keySource === 'env' ? ' (la del servidor).' : ' (cargada desde esta pantalla).')
+    : 'Todavía no hay una clave de Gemini.';
+  // El modelo en uso aparece aunque la lista no se haya podido traer.
+  const models = [...new Set([data.model, ...data.models])];
+  $('modelo').replaceChildren(...models.map(name => new Option(name, name, false, name === data.model)));
+  return data.problem || '';
+}
+
+$('entrar').addEventListener('submit', event => {
+  event.preventDefault();
+  $('ajustes').hidden = true;
+  run(event.submitter, $('estado-admin'), async () => showSettings(await admin('GET')));
+});
+
+$('ajustes').addEventListener('submit', event => {
+  event.preventDefault();
+  run(event.submitter, $('estado-admin'), async () => {
+    const body = {};
+    const apiKey = $('clave-gemini').value.trim();
+    if (apiKey) body.apiKey = apiKey;
+    if ($('modelo').value !== current.model) body.model = $('modelo').value;
+    if (!body.apiKey && !body.model) return 'No había cambios para guardar.';
+    showSettings(await admin('PUT', body));
+    $('clave-gemini').value = '';
+    return 'Guardado. Ya se usa, sin reiniciar.';
+  });
+});
+
+$('volver').addEventListener('click', () => run($('volver'), $('estado-admin'), async () => {
+  showSettings(await admin('DELETE'));
+  return 'Se volvió a la clave y el modelo del servidor.';
+}));
 </script>
 </body>
 </html>

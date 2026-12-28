@@ -126,6 +126,21 @@ API_KEYS=clave-de-la-tienda:mi-tienda,clave-del-blog:blog|blog-pruebas,clave-mae
 
 Cada clave accede solo a los proyectos que lista. **Sin `API_KEYS`, el servicio queda abierto** a cualquiera que llegue a él: no lo publiques en internet así.
 
+## Cambiar la clave y el modelo sin reiniciar
+
+Con una clave de API que tenga acceso a todos los proyectos (`*`), tu aplicación puede ver y cambiar la clave y el modelo de Gemini:
+
+```bash
+curl -H "x-api-key: $CLAVE_MAESTRA" http://localhost:8000/api/v1/admin/ai                        # ver
+curl -X PUT -H "x-api-key: $CLAVE_MAESTRA" -H 'content-type: application/json' \
+  -d '{"model":"gemini-3.8-flash"}' http://localhost:8000/api/v1/admin/ai                        # cambiar (también "apiKey")
+curl -X DELETE -H "x-api-key: $CLAVE_MAESTRA" http://localhost:8000/api/v1/admin/ai              # volver al .env
+```
+
+Lo mismo se puede hacer desde la página `/probar`, en **Modelo y clave de Gemini (administrador)**.
+
+Vale para todos los proyectos. La clave se comprueba contra Google, se guarda en la base (sin cifrar, igual que en el `.env`: cuidá las copias de seguridad) y nunca se devuelve.
+
 ## Configuración
 
 | Variable | Por defecto | Para qué |
