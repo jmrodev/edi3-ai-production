@@ -38,11 +38,13 @@ export function dot(a: Float32Array, b: Float32Array): number {
 }
 
 /** 1 o más: la pregunta se despega del ruido de fondo. */
-export function semanticRelevance(similarity: number, chunk: Float32Array, background: Float32Array[]): number {
+export function semanticRelevance(
+  similarity: number, chunk: Float32Array, background: Float32Array[], minDeviations = MIN_DEVIATIONS
+): number {
   const noise = background.map(vector => dot(vector, chunk));
   const mean = noise.reduce((sum, n) => sum + n, 0) / noise.length;
   const deviation = Math.sqrt(noise.reduce((sum, n) => sum + (n - mean) ** 2, 0) / noise.length);
-  return (similarity - mean) / Math.max(deviation, MIN_SPREAD) / MIN_DEVIATIONS;
+  return (similarity - mean) / Math.max(deviation, MIN_SPREAD) / minDeviations;
 }
 
 /** 1 o más: el fragmento tiene suficientes palabras de la pregunta. */

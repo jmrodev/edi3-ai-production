@@ -10,6 +10,8 @@ export interface EmbeddingInput {
 export interface EmbeddingProvider {
   /** Identifica el espacio vectorial: solo se comparan vectores del mismo modelo. */
   readonly model: string;
+  /** Cuánto se tiene que despegar una pregunta del ruido, si este modelo no usa el valor general. */
+  readonly minDeviations?: number;
   /** false: todavía no se puede usar (falta la clave). */
   available?(): boolean;
   /** Milisegundos que el motor pidió esperar antes del próximo pedido. */
@@ -63,6 +65,8 @@ function requestedDelayMs(error: unknown): number {
 
 class GeminiEmbeddings implements EmbeddingProvider {
   readonly model = 'gemini-embedding-2';
+  /** Medido con `medir`: las respuestas correctas dieron 3,3 o más, y otros temas hasta 1,7 (los saludos se descartan aparte). */
+  readonly minDeviations = 2.2;
   private pausedUntil = 0;
 
   constructor(private apiKey: () => string | undefined) {}

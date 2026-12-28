@@ -92,7 +92,7 @@ export class KnowledgeService {
     };
     keyword.forEach((row, rank) => add(row, rank, 'keyword', keywordRelevance(row.coverage, row.embedded === 1)));
     semantic.forEach((row, rank) =>
-      add(row, rank, 'semantic', semanticRelevance(row.similarity, row.vector, vectors!.background)));
+      add(row, rank, 'semantic', semanticRelevance(row.similarity, row.vector, vectors!.background, this.embeddings!.minDeviations)));
 
     return {
       candidates: [...fused.values()].sort((a, b) => b.score - a.score),
@@ -236,11 +236,15 @@ export class KnowledgeService {
 
   /** Si el motor de embeddings falla, se sigue con la búsqueda por palabras. */
   private async tryEmbed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose): Promise<Float32Array[] | null> {
-    if (!this.canEmbed) return null;
+    // Mientras dura la espera que pidió el motor no se insiste ni se repite el aviso.
+    if (!this.canEmbed || this.embeddings!.waitMs?.()) return null;
     try {
       return await this.embeddings!.embed(inputs, purpose);
     } catch (err: any) {
-      console.warn('[rag] Embeddings no disponibles, se usa solo búsqueda por palabras:', err.message);
+      const seconds = Math.ceil((this.embeddings!.waitMs?.() ?? 0) / 1000);
+      console.warn('[rag] Embeddings no disponibles, se usa solo búsqueda por palabras:', err.status === 429
+        ? `se agotó el límite de pedidos${seconds ? `, se vuelve a probar en ${seconds} s` : ''}`
+        : err.message);
       return null;
     }
   }
