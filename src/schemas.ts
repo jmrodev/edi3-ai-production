@@ -72,6 +72,20 @@ export const KnowledgeDocumentRequestSchema = z.object({
 export const TenantQuerySchema = z.object({ tenantId: IdSchema }).strict();
 export const DocumentParamsSchema = z.object({ documentId: IdSchema }).strict();
 
+/** Un texto revisado por una persona puede ser más largo que uno cargado directo por API. */
+export const MAX_REVIEWED_CONTENT = 500000;
+
+export const DraftParamsSchema = z.object({ draftId: z.uuid() }).strict();
+export const DraftUploadQuerySchema = z.object({ tenantId: IdSchema, filename: textSchema(1, 255) }).strict();
+export const DraftUpdateSchema = z.object({
+  title: z.string().trim().min(3).max(200).refine(val => !val.includes('\0'), 'Caracteres nulos prohibidos'),
+  content: textSchema(10, MAX_REVIEWED_CONTENT)
+}).strict();
+export const DraftApproveQuerySchema = z.object({
+  tenantId: IdSchema,
+  replace: z.enum(['true', 'false']).default('false')
+}).strict();
+
 const ResultLimitSchema = z.number().int().min(1).max(20).default(5);
 
 export const SearchRequestSchema = z.object({

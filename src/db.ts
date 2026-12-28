@@ -17,6 +17,23 @@ export interface DocumentSummary {
   updatedAt: string;
 }
 
+export interface DraftSummary {
+  id: string;
+  filename: string;
+  type: string;
+  title: string;
+  status: 'processing' | 'ready' | 'error';
+  /** Avance, advertencia o motivo del error, para mostrar. */
+  note: string | null;
+  createdAt: string;
+}
+
+export interface Draft extends DraftSummary {
+  content: string;
+}
+
+const DRAFT_COLUMNS = `id, filename, type, title, status, note, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) AS createdAt`;
+
 const STOPWORDS = new Set((
   'a al algo ante asi aun cada como con contra cual cuales cuando cuanto cuanta cuantos cuantas de del desde donde dos e el ella ellos ' +
   'en entre era es esa ese eso esta estan estar este esto fue ha hace hacer hacia han hasta hay la las le les lo los mas me mi mis muy ' +
@@ -90,6 +107,22 @@ export class VectorDatabase {
         model TEXT NOT NULL,
         vector BLOB NOT NULL
       );
+
+      -- Archivos subidos que esperan revisión. Las búsquedas no leen esta tabla.
+      CREATE TABLE IF NOT EXISTS document_drafts (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'processing',
+        note TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        file BLOB NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_drafts_tenant ON document_drafts(tenant_id);
 
       -- Índice de palabras, sin distinguir tildes. rowid = knowledge_chunks.id
       CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
@@ -229,7 +262,9 @@ export class VectorDatabase {
   }
 
   public listTenants(): string[] {
-    return (this.db.prepare('SELECT DISTINCT tenant_id AS id FROM knowledge_documents ORDER BY tenant_id').all() as { id: string }[])
+    return (this.db.prepare(
+      'SELECT tenant_id AS id FROM knowledge_documents UNION SELECT tenant_id FROM document_drafts ORDER BY id'
+    ).all() as { id: string }[])
       .map(row => row.id);
   }
 
@@ -237,6 +272,56 @@ export class VectorDatabase {
     return this.db.prepare(
       'DELETE FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?'
     ).run(tenantId, documentId).changes > 0;
+  }
+
+  public hasDocument(tenantId: string, documentId: string): boolean {
+    return this.db.prepare(
+      'SELECT 1 FROM knowledge_documents WHERE tenant_id = ? AND document_id = ?'
+    ).get(tenantId, documentId) !== undefined;
+  }
+
+  public insertDraft(draft: { id: string; tenantId: string; filename: string; type: string; title: string; file: Buffer }): void {
+    this.db.prepare(`
+      INSERT INTO document_drafts (id, tenant_id, filename, type, title, file)
+      VALUES (@id, @tenantId, @filename, @type, @title, @file)
+    `).run(draft);
+  }
+
+  public listDrafts(tenantId: string): DraftSummary[] {
+    return this.db.prepare(
+      `SELECT ${DRAFT_COLUMNS} FROM document_drafts WHERE tenant_id = ? ORDER BY created_at, rowid`
+    ).all(tenantId) as DraftSummary[];
+  }
+
+  public getDraft(tenantId: string, id: string): Draft | undefined {
+    return this.db.prepare(
+      `SELECT ${DRAFT_COLUMNS}, content FROM document_drafts WHERE tenant_id = ? AND id = ?`
+    ).get(tenantId, id) as Draft | undefined;
+  }
+
+  public getDraftFile(tenantId: string, id: string): Buffer | undefined {
+    const row = this.db.prepare('SELECT file FROM document_drafts WHERE tenant_id = ? AND id = ?').get(tenantId, id);
+    return (row as { file: Buffer } | undefined)?.file;
+  }
+
+  public updateDraft(
+    tenantId: string,
+    id: string,
+    changes: Partial<Pick<Draft, 'title' | 'content' | 'status' | 'note'>>
+  ): void {
+    const columns = (['title', 'content', 'status', 'note'] as const).filter(name => changes[name] !== undefined);
+    this.db.prepare(
+      `UPDATE document_drafts SET ${columns.map(name => `${name} = ?`).join(', ')} WHERE tenant_id = ? AND id = ?`
+    ).run(...columns.map(name => changes[name]), tenantId, id);
+  }
+
+  public deleteDraft(tenantId: string, id: string): boolean {
+    return this.db.prepare('DELETE FROM document_drafts WHERE tenant_id = ? AND id = ?').run(tenantId, id).changes > 0;
+  }
+
+  /** Al arrancar no hay nada en proceso: lo que figure así quedó a medias. */
+  public failInterruptedDrafts(note: string): void {
+    this.db.prepare("UPDATE document_drafts SET status = 'error', note = ? WHERE status = 'processing'").run(note);
   }
 
   public close() {
