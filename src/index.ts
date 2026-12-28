@@ -1,6 +1,14 @@
 import 'dotenv/config';
-import { buildApp } from './app.js';
-import { knowledgeService } from './services/knowledge.js';
+import { applyPendingRestore, startBackups } from './services/backup.js';
+
+const dbPath = process.env.SQLITE_DB_PATH;
+
+// Antes de importar la app, que abre la base.
+const replaced = dbPath && applyPendingRestore(dbPath);
+if (replaced) console.log(`[rag] Se restauró la copia de seguridad. Lo que había quedó en copias/${replaced}`);
+
+const { buildApp } = await import('./app.js');
+const { knowledgeService } = await import('./services/knowledge.js');
 
 const app = buildApp();
 const port = Number(process.env.PORT) || 8000;
@@ -11,6 +19,7 @@ async function start() {
     await app.listen({ port, host });
     console.log(`[rag] Servidor HTTP escuchando en http://${host}:${port}`);
     knowledgeService.startCompleting();
+    if (dbPath) startBackups(dbPath);
   } catch (err) {
     console.error('Error al iniciar el servidor:', err);
     process.exit(1);
@@ -20,7 +29,7 @@ async function start() {
 if (!process.env.API_KEYS) {
   console.warn('[rag] API_KEYS sin definir: cualquiera que llegue al servicio puede usarlo.');
 }
-if (!process.env.SQLITE_DB_PATH) {
+if (!dbPath) {
   console.warn('[rag] SQLITE_DB_PATH sin definir: los documentos se pierden al reiniciar.');
 }
 

@@ -193,7 +193,7 @@ Vale para todos los proyectos. La clave se comprueba contra Google, se guarda en
 | Variable | Por defecto | Para qué |
 | --- | --- | --- |
 | `PORT`, `HOST` | `8000`, `0.0.0.0` | Dónde escucha |
-| `SQLITE_DB_PATH` | en memoria | Archivo de la base. Sin esto, los documentos se pierden al reiniciar |
+| `SQLITE_DB_PATH` | en memoria | Archivo de la base. Sin esto, los documentos se pierden al reiniciar. Se copia sola una vez por día: [copia de seguridad](deploy/README.md#copia-de-seguridad) |
 | `API_KEYS` | vacío | Claves y sus proyectos |
 | `GEMINI_API_KEY` | vacío | Activa Gemini |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Primer modelo de Gemini que se prueba |
