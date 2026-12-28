@@ -12,13 +12,17 @@ export interface EmbeddingProvider {
   readonly model: string;
   /** false: todavía no se puede usar (falta la clave). */
   available?(): boolean;
+  /** Milisegundos que el motor pidió esperar antes del próximo pedido. */
+  waitMs?(): number;
+  /** Olvida la espera pedida: cambió la clave. */
+  resume?(): void;
   embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose): Promise<Float32Array[]>;
 }
 
 const TIMEOUT_MS = 20000;
 /** Quien pregunta está esperando: si Gemini demora, se responde con la búsqueda por palabras. */
 const QUERY_TIMEOUT_MS = 4000;
-const BATCH_SIZE = 50;
+export const BATCH_SIZE = 50;
 
 /** Formato de recuperación que documentan gemini-embedding-2 y embeddinggemma. */
 function withTaskPrefix(input: EmbeddingInput, purpose: EmbeddingPurpose): string {
@@ -51,9 +55,25 @@ async function embedInBatches(
   return vectors;
 }
 
+/** Cuánto pide esperar Google en un 429: viene en el cuerpo del error, como "retryDelay": "34.07s". */
+function requestedDelayMs(error: unknown): number {
+  const seconds = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/.exec(String((error as Error)?.message))?.[1];
+  return seconds ? Math.ceil(Number(seconds) * 1000) : 0;
+}
+
 class GeminiEmbeddings implements EmbeddingProvider {
   readonly model = 'gemini-embedding-2';
+  private pausedUntil = 0;
+
   constructor(private apiKey: () => string | undefined) {}
+
+  waitMs() {
+    return Math.max(0, this.pausedUntil - Date.now());
+  }
+
+  resume() {
+    this.pausedUntil = 0;
+  }
 
   available() {
     return Boolean(this.apiKey());
@@ -61,6 +81,7 @@ class GeminiEmbeddings implements EmbeddingProvider {
 
   embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose) {
     return embedInBatches(inputs.map(i => withTaskPrefix(i, purpose)), async batch => {
+      if (this.waitMs() > 0) throw new Error(`Gemini pidió esperar ${Math.ceil(this.waitMs() / 1000)} s más`);
       const timeout = purpose === 'query' ? QUERY_TIMEOUT_MS : TIMEOUT_MS;
       const client = new GoogleGenAI({ apiKey: this.apiKey()!, httpOptions: { timeout } });
       const response = await client.models.embedContent({
@@ -68,6 +89,9 @@ class GeminiEmbeddings implements EmbeddingProvider {
         // Un Content por texto: con strings sueltos este modelo devuelve un único vector agregado.
         contents: batch.map(text => ({ parts: [{ text }] })),
         config: { outputDimensionality: 768 }
+      }).catch(error => {
+        this.pausedUntil = Math.max(this.pausedUntil, Date.now() + requestedDelayMs(error));
+        throw error;
       });
       return (response.embeddings || []).map(e => e.values);
     });

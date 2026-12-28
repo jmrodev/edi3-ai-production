@@ -179,10 +179,16 @@ export function buildApp() {
   app.put('/api/v1/admin/ai', async (request, reply) => {
     const body = AiSettingsSchema.safeParse(request.body);
     if (!body.success) return badRequest(reply, body.error);
-    return aiSettings.update(body.data);
+    const settings = await aiSettings.update(body.data);
+    knowledgeService.retryNow();
+    return settings;
   });
 
-  app.delete('/api/v1/admin/ai', async () => aiSettings.reset());
+  app.delete('/api/v1/admin/ai', async () => {
+    const settings = await aiSettings.reset();
+    knowledgeService.retryNow();
+    return settings;
+  });
 
   // Ingestión dinámica de RAG (Vector Database con aislamiento multitenant)
   app.post('/api/v1/knowledge/documents', async (request, reply) => {

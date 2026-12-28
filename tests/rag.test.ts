@@ -332,6 +332,106 @@ describe('piezas internas', () => {
     });
   });
 
+  describe('Gemini con límite de uso (429)', () => {
+    const limit = (retryDelay?: string) => ({
+      status: 429,
+      body: { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded.', details: retryDelay
+        ? [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay }] : [] } }
+    });
+    /** Gemini simulado: contesta lo que haya en `script` y, cuando se acaba, responde bien. */
+    const withGemini = async (script: { status: number; body: object }[], test: (ctx: any) => Promise<void>) => {
+      const http = await import('node:http');
+      const requests: { at: number; texts: string[] }[] = [];
+      const server = http.createServer(async (req, res) => {
+        let raw = '';
+        for await (const part of req) raw += part;
+        const texts = JSON.parse(raw).requests.map((r: any) => r.content.parts[0].text);
+        requests.push({ at: Date.now(), texts });
+        const failure = script.shift();
+        res.writeHead(failure?.status ?? 200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(failure?.body ?? { embeddings: texts.map(() => ({ values: [3, 4] })) }));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      process.env.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const db = new modules.db.VectorDatabase();
+      const service = new modules.knowledge.KnowledgeService(db, modules.embeddings.createEmbeddingProvider({ GEMINI_API_KEY: 'prueba' }));
+      service.backoffMs = 20;
+      const pending = () => service.listDocuments('t1').some((d: any) => d.semanticPending);
+      const until = async (done: () => boolean) => {
+        const deadline = Date.now() + 5000;
+        while (!done()) {
+          assert.ok(Date.now() < deadline, 'no se completó a tiempo');
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      };
+      try {
+        service.startCompleting();
+        await test({ service, requests, pending, until });
+      } finally {
+        service.stopCompleting();
+        delete process.env.GOOGLE_GEMINI_BASE_URL;
+        db.close();
+        server.closeAllConnections();
+        server.close();
+      }
+    };
+
+    it('espera lo que pide Google y el documento termina indexado por significado', () =>
+      withGemini([limit('0.6s')], async ({ service, requests, pending, until }) => {
+        assert.equal((await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.')).searchMode, 'keyword');
+        assert.ok(pending());
+        // Durante la espera no se le pide nada más: ni otra carga ni una búsqueda.
+        await service.indexDocument('t1', 'd2', 'Cuotas', 'Vencen el día diez.');
+        assert.equal((await service.search('t1', 'abre', 5)).searchMode, 'keyword');
+        assert.equal(requests.length, 1);
+
+        await until(() => !pending());
+        assert.ok(requests[1].at - requests[0].at >= 600, `esperó ${requests[1].at - requests[0].at} ms`);
+        const { results, searchMode } = await service.search('t1', 'abre', 5);
+        assert.equal(searchMode, 'hybrid');
+        assert.ok(results.find((r: any) => r.documentId === 'd1').matchedBy.includes('semantic'));
+      }));
+
+    it('si el límite sigue, cada vez espera más', () =>
+      withGemini([limit(), limit(), limit(), limit()], async ({ service, requests, pending, until }) => {
+        await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+        await until(() => !pending());
+        const waits = requests.slice(1).map((r: any, i: number) => r.at - requests[i].at);
+        assert.equal(waits.length, 4);
+        [20, 40, 80, 160].forEach((min, i) => assert.ok(waits[i] >= min, `${waits}`));
+      }));
+
+    it('un documento largo avanza por partes: no repite lo que ya entró', () =>
+      withGemini([limit('0.01s'), { status: 200, body: { embeddings: Array(50).fill({ values: [3, 4] }) } }, limit('0.01s')],
+        async ({ service, requests, pending, until }) => {
+          const content = Array.from({ length: 9000 }, (_, i) => `palabra${i}`).join(' ');
+          const { chunksIndexed } = await service.indexDocument('t1', 'd1', 'Largo', content);
+          assert.ok(chunksIndexed > 100);
+          await until(() => !pending());
+          const accepted = requests.filter((_: any, i: number) => i !== 0 && i !== 2).flatMap((r: any) => r.texts);
+          assert.equal(accepted.length, chunksIndexed);
+          assert.equal(new Set(accepted).size, chunksIndexed);
+        }));
+
+    it('un rechazo definitivo no se reintenta hasta cambiar la configuración', () =>
+      withGemini(Array(2).fill({ status: 400, body: { error: { code: 400, message: 'API key not valid.' } } }),
+        async ({ service, requests, pending, until }) => {
+          await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+          await new Promise(resolve => setTimeout(resolve, 300));
+          assert.ok(requests.length <= 2, `${requests.length} pedidos`);
+          assert.ok(pending());
+          service.retryNow();
+          await until(() => !pending());
+        }));
+
+    it('al cambiar la configuración no sigue esperando el límite de la clave anterior', () =>
+      withGemini([limit('3600s')], async ({ service, pending, until }) => {
+        await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+        service.retryNow();
+        await until(() => !pending());
+      }));
+  });
+
   it('Gemini recibe un texto por contenido y devuelve un vector para cada uno', async () => {
     const http = await import('node:http');
     let received: any;

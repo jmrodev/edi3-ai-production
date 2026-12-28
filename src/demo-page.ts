@@ -40,6 +40,7 @@ export const DEMO_PAGE = `<!DOCTYPE html>
   #borradores { list-style: none; padding: 0; }
   #borradores li { padding: .5rem 0; border-top: 1px solid #d5dbd9; }
   .aviso { display: block; color: #5a4300; }
+  .incompleto { margin-left: .5rem; padding: .1rem .5rem; border: 1px solid #5a4300; border-radius: 4px; color: #5a4300; font-size: .85rem; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -104,6 +105,7 @@ export const DEMO_PAGE = `<!DOCTYPE html>
     </form>
 
     <h2>Documentos en uso</h2>
+    <p id="incompletos" class="aviso" hidden></p>
     <ul id="documentos"></ul>
     <p id="estado" aria-live="polite"></p>
 
@@ -225,12 +227,23 @@ $('cargar').addEventListener('submit', event => {
 });
 
 const docUrl = id => '/api/v1/knowledge/documents' + (id ? '/' + id : '') + '?tenantId=' + encodeURIComponent(tenant());
+let shown = ''; // Lista que está en pantalla
+let listTimer = null;
 let editing = null; // { id, title, content } del documento en uso que está abierto
 
 async function list() {
   const group = tenant();
   const { documents } = await api('GET', docUrl());
   if (group !== tenant()) return ''; // Se cambió de grupo mientras cargaba.
+  // Mientras falte completar alguno, el aviso se actualiza solo. Si nada cambió, no se redibuja.
+  clearTimeout(listTimer);
+  const incomplete = documents.filter(doc => doc.semanticPending).length;
+  if (incomplete) listTimer = setTimeout(() => { if (!$('docs').hidden) list().catch(() => {}); }, 15000);
+  $('incompletos').hidden = !incomplete;
+  $('incompletos').textContent = (incomplete === 1 ? 'Hay 1 documento incompleto' : 'Hay ' + incomplete + ' documentos incompletos')
+    + ': por ahora se encuentran solo por palabras. Se completan solos cuando la IA lo permite. Si siguen así mañana, revisá la clave de Google.';
+  if (shown === JSON.stringify(documents) && documents.length) return '';
+  shown = JSON.stringify(documents);
   $('documentos').replaceChildren(...documents.map(doc => {
     const item = document.createElement('li');
     item.append(doc.title,
@@ -244,8 +257,8 @@ async function list() {
       }, $('estado')));
     if (doc.semanticPending) {
       const note = document.createElement('span');
-      note.className = 'aviso';
-      note.textContent = 'Por ahora se encuentra solo por palabras, porque la IA no respondió. Se completa solo en unos minutos.';
+      note.className = 'incompleto';
+      note.textContent = 'Incompleto';
       item.append(note);
     }
     return item;
@@ -507,6 +520,8 @@ function projectChanged() {
   showSources([]);
   $('respuesta').textContent = '';
   $('documentos').replaceChildren();
+  $('incompletos').hidden = true;
+  shown = '';
   $('borradores').replaceChildren();
   $('pendientes').hidden = true;
   $('estado').textContent = $('estado-subir').textContent = '';
