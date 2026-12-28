@@ -57,6 +57,8 @@ describe('búsqueda', () => {
     assert.equal(status, 200);
     assert.equal(body.results[0].documentId, 'lista');
     assert.equal(body.searchMode, 'hybrid');
+    assert.deepEqual(Object.keys(body.results[0]).sort(),
+      ['chunkIndex', 'content', 'documentId', 'matchedBy', 'score', 'title']);
   });
 
   it('ignora tildes y plurales', async () => {
@@ -72,7 +74,14 @@ describe('búsqueda', () => {
   });
 
   it('respeta el límite', async () => {
-    assert.equal((await search('lunes', { limit: 2 })).body.results.length, 2);
+    assert.equal((await search('garantía y arancel')).body.results.length, 2);
+    assert.equal((await search('garantía y arancel', { limit: 1 })).body.results.length, 1);
+  });
+
+  it('no devuelve nada si ningún documento tiene que ver', async () => {
+    for (const query of ['hola', 'Buenas tardes!', 'muchas gracias', '👍', '¿Quién ganó el partido?']) {
+      assert.deepEqual((await search(query)).body.results, [], query);
+    }
   });
 
   it('no interpreta la consulta como sintaxis de búsqueda', async () => {
@@ -93,7 +102,7 @@ describe('documentos', () => {
   it('actualizar reemplaza el contenido anterior en ambos índices', async () => {
     await load('edicion', 'nota', 'Nota', 'El código vigente es zanahoria.');
     await load('edicion', 'nota', 'Nota', 'El código vigente es berenjena.');
-    const { body } = await call('POST', '/api/v1/knowledge/search', { tenantId: 'edicion', query: 'zanahoria', limit: 20 });
+    const { body } = await call('POST', '/api/v1/knowledge/search', { tenantId: 'edicion', query: '¿el código vigente es zanahoria?', limit: 20 });
     assert.ok(body.results.every((r: any) => !r.content.includes('zanahoria')));
     assert.equal(body.results.length, 1);
   });
@@ -229,6 +238,62 @@ describe('piezas internas', () => {
     assert.equal((await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.')).searchMode, 'keyword');
     const { results, searchMode } = await service.search('t1', 'horario', 5);
     assert.equal(searchMode, 'keyword');
+    assert.equal(results[0].documentId, 'd1');
+    db.close();
+  });
+
+  it('pide las preguntas de comparación una sola vez y MIN_RELEVANCE=0 no descarta nada', async () => {
+    const sizes: number[] = [];
+    const engine = {
+      model: 'prueba',
+      // Las búsquedas y las preguntas de comparación van para un lado; el documento, para otro.
+      embed: async (inputs: any[], purpose: string) => {
+        if (purpose === 'query') sizes.push(inputs.length);
+        return inputs.map(() => Float32Array.from(purpose === 'query' ? [1, 0] : [0.6, 0.8]));
+      }
+    };
+    const db = new modules.db.VectorDatabase();
+    const strict = new modules.knowledge.KnowledgeService(db, engine);
+    const open = new modules.knowledge.KnowledgeService(db, engine, 0);
+    await strict.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+    assert.deepEqual((await strict.search('t1', 'receta de pan', 5)).results, []);
+    assert.equal((await strict.search('t1', 'horarios', 5)).results.length, 1);
+    assert.deepEqual((await strict.search('t1', '¡Hola! Buen día', 5)).results, []);
+    assert.equal(sizes.length, 2, 'un saludo no consulta al motor');
+    assert.ok(sizes[0]! > 1);
+    assert.equal(sizes[1], 1);
+    assert.equal((await open.search('t1', 'receta de pan', 5)).results.length, 1);
+    assert.throws(() => modules.knowledge.minRelevanceFrom({ MIN_RELEVANCE: 'mucho' }), /MIN_RELEVANCE/);
+    db.close();
+  });
+
+  it('acepta por palabras aunque el significado no distinga nada', async () => {
+    const flat = { model: 'plano', embed: async (inputs: any[]) => inputs.map(() => Float32Array.from([1, 0])) };
+    const db = new modules.db.VectorDatabase();
+    const service = new modules.knowledge.KnowledgeService(db, flat);
+    await service.indexDocument('t1', 'aranceles', 'Aranceles', 'Consulta | 5000');
+    await service.indexDocument('t1', 'visitas', 'Visitas', 'Las visitas son de 16 a 18.');
+    await service.indexDocument('t1', 'cartel', 'Cartel', 'Guardia nocturna: interno 402');
+    const { results } = await service.search('t1', '¿Cuánto sale la consulta?', 5);
+    assert.deepEqual(results.map((r: any) => r.documentId), ['aranceles']);
+    db.close();
+  });
+
+  it('un documento sin vector se encuentra por palabras aunque el motor haya vuelto', async () => {
+    let down = true;
+    const engine = {
+      model: 'prueba',
+      embed: async (inputs: any[]) => {
+        if (down) throw new Error('caído');
+        return inputs.map(() => Float32Array.from([1, 0]));
+      }
+    };
+    const db = new modules.db.VectorDatabase();
+    const service = new modules.knowledge.KnowledgeService(db, engine);
+    await service.indexDocument('t1', 'd1', 'Horarios', 'Abre a las nueve.');
+    down = false;
+    const { results, searchMode } = await service.search('t1', '¿qué horario tienen los sábados de enero?', 5);
+    assert.equal(searchMode, 'hybrid');
     assert.equal(results[0].documentId, 'd1');
     db.close();
   });

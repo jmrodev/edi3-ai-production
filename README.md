@@ -67,6 +67,8 @@ curl -X POST http://localhost:8000/api/v1/knowledge/search \
 }
 ```
 
+Lo que no tiene que ver con la pregunta se descarta. Ante un "hola", o un tema que no está en los documentos, `results` vuelve vacío: tu app tiene que contemplarlo.
+
 Cada búsqueda es sobre un grupo. Una app con acceso a dos grupos hace dos búsquedas.
 
 ### Subir un archivo por código
@@ -199,9 +201,33 @@ Vale para todos los proyectos. La clave se comprueba contra Google, se guarda en
 | `OLLAMA_MODEL` | `qwen2.5:3b` | Modelo que redacta con Ollama |
 | `EMBEDDINGS_PROVIDER` | `gemini` si hay clave, si no `none` | Búsqueda por significado: `gemini`, `ollama` o `none` |
 | `OLLAMA_EMBEDDING_MODEL` | `embeddinggemma` | Modelo de búsqueda con Ollama |
+| `MIN_RELEVANCE` | `1` | Cuánto tiene que ver un fragmento con la pregunta para devolverlo. Más bajo deja pasar más; `0` no descarta nada |
 | `RATE_LIMIT_MAX` | `120` | Pedidos por minuto y por IP |
 
 `.env.example` ya trae valores para empezar.
+
+## Medir si encuentra lo correcto
+
+Con documentos y preguntas inventados de un jardín, sin tocar los tuyos:
+
+```bash
+docker exec rag-enchufable node dist/medir.js     # o podman exec
+```
+
+Con tus documentos, armá un `preguntas.json` con el `documentId` que responde cada una. Las que no tienen respuesta van con la lista vacía:
+
+```json
+[
+  { "pregunta": "¿A qué hora entran?", "documentos": ["horarios"] },
+  { "pregunta": "hola", "documentos": [] }
+]
+```
+
+```bash
+docker exec -i rag-enchufable node dist/medir.js publicos < preguntas.json
+```
+
+Muestra qué encontró en cada pregunta y un resumen con y sin descarte. Si descarta respuestas correctas, bajá `MIN_RELEVANCE`; si deja pasar cosas que no van, subilo. Cada pregunta hace una consulta al motor de búsqueda por significado.
 
 ## Despliegue automático
 
@@ -215,6 +241,8 @@ Cada cambio en `main` publica una imagen para ARM64 y x86, y el servidor la toma
 - Un texto revisado admite hasta 500.000 caracteres; uno cargado directo por API, 50.000.
 - Está pensado para miles de fragmentos por proyecto. Para millones conviene una base vectorial dedicada.
 - Si cambiás el motor de búsqueda por significado, volvé a cargar los documentos. Hasta entonces se encuentran solo por palabras.
+
+- El descarte reconoce saludos y otros temas. Una pregunta del mismo tema que tus documentos no contestan puede traer fragmentos parecidos: ahí decide la IA que redacta.
 
 ## Desarrollo
 

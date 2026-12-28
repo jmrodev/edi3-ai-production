@@ -10,6 +10,18 @@ export interface RetrievedChunk {
   content: string;
 }
 
+export interface KeywordMatch extends RetrievedChunk {
+  /** De 0 a 1: qué parte de la pregunta aparece en el fragmento. Las palabras raras pesan más. */
+  coverage: number;
+  /** 1 si además se lo puede comparar por significado. */
+  embedded: 0 | 1;
+}
+
+export interface VectorMatch extends RetrievedChunk {
+  similarity: number;
+  vector: Float32Array;
+}
+
 export interface DocumentSummary {
   documentId: string;
   title: string;
@@ -38,23 +50,28 @@ const STOPWORDS = new Set((
   'a al algo ante asi aun cada como con contra cual cuales cuando cuanto cuanta cuantos cuantas de del desde donde dos e el ella ellos ' +
   'en entre era es esa ese eso esta estan estar este esto fue ha hace hacer hacia han hasta hay la las le les lo los mas me mi mis muy ' +
   'ni no nos o otra otro para pero por porque puede puedo que quien se sea ser si sin sobre son su sus te tengo tiene toda todo tu un una uno y ya yo ' +
+  'hola buenas buenos gracias favor quiero queria quisiera necesito saber algo tambien ahi alli aca ahora bien ' +
+  'tienen tenes tenemos tenia pueden podes podemos podria seria estoy estas estamos vos usted ustedes ' +
   'an and are at be by can do does for from how i in is it my of on or the this to was what when where which who why will with you your'
 ).split(' '));
+
+/** "Buenas tardes" es un saludo: no tiene que encontrar el turno tarde. */
+const GREETINGS = /\bbuen[oa]?s? (dias?|tardes?|noches?)\b/g;
 
 const CHUNK_COLUMNS = `
   c.id AS chunkId, c.document_id AS documentId, d.title AS title,
   c.chunk_index AS chunkIndex, c.content AS content`;
 
-/** Convierte texto libre en una consulta FTS5 segura: nada del usuario se interpreta como sintaxis. */
-export function toFtsQuery(text: string): string {
-  const words = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+/** Convierte texto libre en términos FTS5 seguros: nada del usuario se interpreta como sintaxis. */
+export function toFtsTerms(text: string): string[] {
+  const words = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(GREETINGS, ' ').match(/[\p{L}\p{N}]+/gu) || [];
   const terms = new Set(
     words
       .filter(word => word.length > 1 && !STOPWORDS.has(word))
       // Plural simple + prefijo: "turnos" encuentra "turno" y viceversa.
       .map(word => (word.length > 3 ? `"${word.replace(/(es|s)$/, '')}"*` : `"${word}"`))
   );
-  return [...terms].slice(0, 50).join(' OR ');
+  return [...terms].slice(0, 50);
 }
 
 export class VectorDatabase {
@@ -205,25 +222,45 @@ export class VectorDatabase {
   }
 
   /** Búsqueda por palabras (BM25). Filtro por tenant obligatorio en la query. */
-  public searchByKeywords(tenantId: string, query: string, limit: number): RetrievedChunk[] {
-    const ftsQuery = toFtsQuery(query);
-    if (!ftsQuery) return [];
-    return this.db.prepare(`
-      SELECT ${CHUNK_COLUMNS}
+  public searchByKeywords(tenantId: string, query: string, limit: number, model = ''): KeywordMatch[] {
+    const terms = toFtsTerms(query);
+    if (terms.length === 0) return [];
+    const rows = this.db.prepare(`
+      SELECT ${CHUNK_COLUMNS},
+        EXISTS (SELECT 1 FROM knowledge_embeddings e WHERE e.chunk_id = c.id AND e.model = ?) AS embedded
       FROM knowledge_fts f
       JOIN knowledge_chunks c ON c.id = f.rowid
       JOIN knowledge_documents d ON d.tenant_id = c.tenant_id AND d.document_id = c.document_id
       WHERE knowledge_fts MATCH ? AND c.tenant_id = ?
       ORDER BY bm25(knowledge_fts, 2.0, 1.0)
       LIMIT ?
-    `).all(ftsQuery, tenantId, limit) as RetrievedChunk[];
+    `).all(model, terms.join(' OR '), tenantId, limit) as Omit<KeywordMatch, 'coverage'>[];
+    if (rows.length === 0) return [];
+
+    const { total } = this.db.prepare(
+      'SELECT COUNT(*) AS total FROM knowledge_chunks WHERE tenant_id = ?'
+    ).get(tenantId) as { total: number };
+    const chunksWith = this.db.prepare(`
+      SELECT c.id FROM knowledge_fts f JOIN knowledge_chunks c ON c.id = f.rowid
+      WHERE knowledge_fts MATCH ? AND c.tenant_id = ?
+    `).pluck();
+    const found = new Map(rows.map(row => [row.chunkId, 0]));
+    let all = 0;
+    for (const term of terms) {
+      const ids = chunksWith.all(term, tenantId) as number[];
+      // Una palabra que no está en ningún documento suele ser relleno o un sinónimo: pesa lo mínimo.
+      const weight = ids.length === 0 ? 1 : 1 + Math.log((total + 1) / (ids.length + 1));
+      all += weight;
+      for (const id of ids) if (found.has(id)) found.set(id, found.get(id)! + weight);
+    }
+    return rows.map(row => ({ ...row, coverage: found.get(row.chunkId)! / all }));
   }
 
   /**
    * Búsqueda por significado: recorre los vectores del tenant. Es exacta y alcanza
    * para miles de fragmentos por proyecto; más que eso pide un índice vectorial.
    */
-  public searchByVector(tenantId: string, model: string, query: Float32Array, limit: number): RetrievedChunk[] {
+  public searchByVector(tenantId: string, model: string, query: Float32Array, limit: number): VectorMatch[] {
     const rows = this.db.prepare(`
       SELECT e.chunk_id AS chunkId, e.vector AS vector
       FROM knowledge_embeddings e
@@ -231,12 +268,12 @@ export class VectorDatabase {
       WHERE c.tenant_id = ? AND e.model = ?
     `).iterate(tenantId, model) as IterableIterator<{ chunkId: number; vector: Buffer }>;
 
-    const scored: { chunkId: number; similarity: number }[] = [];
+    const scored: { chunkId: number; similarity: number; vector: Buffer }[] = [];
     for (const { chunkId, vector } of rows) {
       if (vector.byteLength !== query.byteLength) continue;
       let similarity = 0;
       for (let i = 0; i < query.length; i++) similarity += query[i]! * vector.readFloatLE(i * 4);
-      scored.push({ chunkId, similarity });
+      scored.push({ chunkId, similarity, vector });
     }
     scored.sort((a, b) => b.similarity - a.similarity);
 
@@ -246,7 +283,11 @@ export class VectorDatabase {
       JOIN knowledge_documents d ON d.tenant_id = c.tenant_id AND d.document_id = c.document_id
       WHERE c.id = ? AND c.tenant_id = ?
     `);
-    return scored.slice(0, limit).map(s => load.get(s.chunkId, tenantId) as RetrievedChunk);
+    return scored.slice(0, limit).map(({ chunkId, similarity, vector }) => ({
+      ...load.get(chunkId, tenantId) as RetrievedChunk,
+      similarity,
+      vector: Float32Array.from({ length: query.length }, (_, i) => vector.readFloatLE(i * 4))
+    }));
   }
 
   public listDocuments(tenantId: string): DocumentSummary[] {
