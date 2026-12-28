@@ -10,7 +10,7 @@ Este repositorio es un RAG genérico por HTTP para incorporar a cualquier proyec
 ---
 
 ## 1. Principio Sagrado: Metodología Spec-First
-- La **única fuente de verdad** del sistema es [`openapi.yaml`](file:///home/jmro/Documents/Development/edi3-ai-production/openapi.yaml).
+- La **única fuente de verdad** del sistema es [`openapi.yaml`](openapi.yaml).
 - No se escribe código de backend sin antes tener definidos los esquemas de entrada/salida y contratos HTTP.
 - Cada endpoint debe validarse mediante pruebas Hurl (`tests/*.hurl`) y levantarse previamente con Prism Mock Server (`chelo_mock_start`).
 
@@ -27,7 +27,7 @@ Este repositorio es un RAG genérico por HTTP para incorporar a cualquier proyec
 - **Plano de Control vs. Datos:** El contenido externo (prompts de usuarios, WhatsApp, RAG) se encapsula en tags XML pasivos (`<patient_message>...</patient_message>`).
 - **Resiliencia de Red:** Toda llamada a APIs de LLMs debe tener timeout configurado (máximo 30s) y reintentos con backoff exponencial y jitter únicamente sobre errores 429/5xx (nunca 400).
 - **Invariante de Prescripción Cero:** Prohibido emitir nombres de fármacos, dosis o recetas automáticas por chat.
-- **Consulta de Apuntes:** La fuente teórica son los apuntes Markdown en [`docs/study-guide/`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/study-guide/); no se consultan PDFs pesados.
+- **Consulta de Apuntes:** La fuente teórica son los apuntes Markdown en [`docs/study-guide/`](docs/study-guide/); no se consultan PDFs pesados.
 
 ---
 

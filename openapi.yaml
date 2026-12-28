@@ -93,10 +93,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [admin, projects]
+                required: [admin, canWrite, projects]
                 properties:
                   admin:
                     type: boolean
+                  canWrite:
+                    type: boolean
+                    description: false si la clave es de solo lectura
                   projects:
                     type: array
                     items:
@@ -157,6 +160,227 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+
+  /api/v1/drafts:
+    get:
+      summary: Listar los archivos por revisar
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      responses:
+        '200':
+          description: Borradores del grupo, sin el texto
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [drafts]
+                properties:
+                  drafts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DraftSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      summary: Subir un archivo para revisar
+      description: PDF, Word (.docx), texto (.txt, .md, .csv) o foto (JPG, PNG, WEBP, HEIC), de hasta 14 MB. El texto se saca en segundo plano y no se usa hasta aprobarlo.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: filename
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '202':
+          description: Recibido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedFile'
+
+  /api/v1/drafts/{draftId}:
+    parameters:
+      - $ref: '#/components/parameters/DraftId'
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      summary: Ver un borrador con su texto
+      responses:
+        '200':
+          description: Borrador
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      summary: Guardar las correcciones
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, content]
+              properties:
+                title:
+                  type: string
+                  minLength: 3
+                  maxLength: 200
+                content:
+                  type: string
+                  minLength: 10
+                  maxLength: 500000
+      responses:
+        '200':
+          description: Borrador
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      summary: Descartar un borrador
+      responses:
+        '204':
+          description: Descartado
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/drafts/{draftId}/file:
+    parameters:
+      - $ref: '#/components/parameters/DraftId'
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      summary: Descargar el archivo original
+      responses:
+        '200':
+          description: Archivo tal como se subió
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/drafts/{draftId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/DraftId'
+      - $ref: '#/components/parameters/TenantId'
+    post:
+      summary: Volver a leer el archivo
+      description: Reemplaza el texto del borrador, incluidas las correcciones.
+      responses:
+        '202':
+          description: En cola
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/drafts/{draftId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/DraftId'
+      - $ref: '#/components/parameters/TenantId'
+      - name: replace
+        in: query
+        description: true reemplaza el documento en uso que tenga el mismo título.
+        schema:
+          type: boolean
+          default: false
+    post:
+      summary: Empezar a usar el texto revisado
+      responses:
+        '201':
+          description: Documento indexado. El borrador y el archivo original se borran.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, documentId, chunksIndexed, searchMode]
+                properties:
+                  status:
+                    type: string
+                    enum: [indexed]
+                  documentId:
+                    type: string
+                  chunksIndexed:
+                    type: integer
+                  searchMode:
+                    $ref: '#/components/schemas/SearchMode'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/knowledge/search:
     post:
@@ -335,7 +559,7 @@ components:
       type: apiKey
       in: header
       name: x-api-key
-      description: Obligatoria solo si el servicio tiene API_KEYS configurado.
+      description: Obligatoria solo si el servicio tiene API_KEYS configurado. Una clave con "leer=" consulta, pero no modifica ni ve borradores (403).
     BearerKey:
       type: http
       scheme: bearer
@@ -346,6 +570,13 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Id'
+    DraftId:
+      name: draftId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   responses:
     AiSettings:
       description: Configuración vigente, sin la clave
@@ -377,6 +608,30 @@ components:
               problem:
                 type: string
                 nullable: true
+    NotFound:
+      description: No existe en ese grupo
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Todavía se está leyendo (STILL_PROCESSING) o ya hay un documento con ese título (ALREADY_EXISTS)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooLarge:
+      description: Supera el tamaño permitido
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedFile:
+      description: Formato no admitido
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     BadRequest:
       description: Payload malformado o validación fallida
       content:
@@ -401,6 +656,38 @@ components:
       pattern: '^[a-z0-9_-]+$'
       minLength: 2
       maxLength: 64
+    DraftSummary:
+      type: object
+      required: [id, filename, type, title, status, note, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        type:
+          type: string
+          description: Tipo detectado por el contenido del archivo
+        title:
+          type: string
+        status:
+          type: string
+          enum: [processing, ready, error]
+        note:
+          type: string
+          nullable: true
+          description: Avance, advertencia o motivo del error, para mostrar
+        createdAt:
+          type: string
+          format: date-time
+    Draft:
+      allOf:
+        - $ref: '#/components/schemas/DraftSummary'
+        - type: object
+          required: [content]
+          properties:
+            content:
+              type: string
     SearchMode:
       type: string
       enum: [hybrid, keyword]

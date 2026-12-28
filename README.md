@@ -4,15 +4,15 @@ RAG genérico por HTTP: le cargás documentos, le hacés preguntas y responde ci
 
 ## Cómo funciona
 
-1. **Cargás documentos** en texto. El servicio los parte en fragmentos y los indexa.
+1. **Subís documentos**: PDF, Word, texto, fotos o escaneados. El servicio saca el texto, vos lo corregís y recién al aprobarlo se usa.
 2. **Llega una pregunta.** Busca los fragmentos relacionados de dos maneras y combina los resultados: por palabras (sin importar tildes ni plurales) y por significado ("precio" encuentra "arancel").
 3. **La IA redacta la respuesta** solo con esos fragmentos. Si no alcanzan, contesta que no encontró la información.
 
-Cada proyecto se identifica con un `tenantId` y sus documentos quedan separados de los demás.
+Los documentos se separan en grupos (`tenantId`), por ejemplo `publicos` y `personal`. Cada app entra con su clave y ve solo los grupos que esa clave permite.
 
 ## Instalación
 
-Necesitás Node 22 y [pnpm](https://pnpm.io).
+Para dejarlo en un servidor con Podman o Docker, seguí [`deploy/README.md`](deploy/README.md). Para correrlo directo necesitás Node 22, [pnpm](https://pnpm.io) y, para leer PDF, `poppler-utils` (`sudo apt install poppler-utils`).
 
 ```bash
 pnpm install
@@ -22,8 +22,8 @@ pnpm dev
 
 Queda escuchando en `http://127.0.0.1:8000`. En `.env` configurá al menos un motor de IA:
 
-- **Gemini:** completá `GEMINI_API_KEY`. Activa también la búsqueda por significado. Los documentos y las preguntas se envían a Google.
-- **Ollama, sin salir de tu máquina:** dejá vacía la clave de Gemini, poné `EMBEDDINGS_PROVIDER=ollama` y descargá los modelos con `ollama pull qwen2.5:3b` y `ollama pull embeddinggemma`.
+- **Gemini:** completá `GEMINI_API_KEY`. Activa también la búsqueda por significado y la lectura de fotos y escaneados. Los documentos y las preguntas se envían a Google: con el uso gratuito, [Google puede usarlos para mejorar sus productos y pide no mandar datos personales ni confidenciales](https://ai.google.dev/gemini-api/terms). Para documentos del personal usá una clave con facturación activada.
+- **Ollama, sin salir de tu máquina** (no lee fotos ni escaneados): dejá vacía la clave de Gemini, poné `EMBEDDINGS_PROVIDER=ollama` y descargá los modelos con `ollama pull qwen2.5:3b` y `ollama pull embeddinggemma`.
 
 Sin ningún motor, la carga y la búsqueda por palabras funcionan igual; `/ask` avisa que no hay IA disponible.
 
@@ -39,9 +39,48 @@ Para usar Ollama desde el contenedor, `OLLAMA_URL` tiene que apuntar a la máqui
 
 ## Uso
 
-Para probarlo sin programar, abrí `http://localhost:8000/probar` en el navegador. Desde tu código:
+Para subir, corregir y probar, abrí `http://localhost:8000/probar` en el navegador.
 
-Cargar un documento (si ya existe, lo reemplaza):
+### Pedir solo los fragmentos
+
+Es lo que necesita una app que arma su propia respuesta. Devuelve los textos relacionados con la pregunta, sin redactar nada:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/knowledge/search \
+  -H 'Content-Type: application/json' -H 'x-api-key: TU_CLAVE' \
+  -d '{ "tenantId": "publicos", "query": "¿Cuánto sale la consulta?", "limit": 5 }'
+```
+
+```json
+{
+  "results": [
+    {
+      "documentId": "aranceles",
+      "title": "Aranceles",
+      "chunkIndex": 0,
+      "content": "Consulta | 5000",
+      "score": 0.0328,
+      "matchedBy": ["keyword", "semantic"]
+    }
+  ],
+  "searchMode": "hybrid"
+}
+```
+
+Cada búsqueda es sobre un grupo. Una app con acceso a dos grupos hace dos búsquedas.
+
+### Subir un archivo por código
+
+```bash
+curl -X POST 'http://localhost:8000/api/v1/drafts?tenantId=publicos&filename=aranceles.pdf' \
+  -H 'x-api-key: TU_CLAVE' -H 'Content-Type: application/octet-stream' --data-binary @aranceles.pdf
+```
+
+Responde enseguida con un `id` y lee el archivo en segundo plano. Cuando `status` es `ready`, se corrige con `PUT` y se aprueba con `POST .../approve`.
+
+### Cargar texto y preguntar
+
+Cargar un texto ya revisado (si existe, lo reemplaza):
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/knowledge/documents \
@@ -107,24 +146,30 @@ Llamalo desde tu servidor. Si lo llamás desde el navegador, cualquiera puede ve
 | `GET /api/v1/knowledge/documents?tenantId=` | Lista los documentos de un proyecto |
 | `DELETE /api/v1/knowledge/documents/{documentId}?tenantId=` | Borra un documento |
 | `POST /api/v1/knowledge/search` | Devuelve los fragmentos relacionados, sin IA generativa |
+| `POST /api/v1/drafts?tenantId=&filename=` | Sube un archivo para revisar |
+| `GET /api/v1/drafts?tenantId=` | Lista los archivos por revisar |
+| `GET`, `PUT` y `DELETE /api/v1/drafts/{id}?tenantId=` | Ve, corrige o descarta uno |
+| `GET /api/v1/drafts/{id}/file?tenantId=` | Descarga el original |
+| `POST /api/v1/drafts/{id}/retry?tenantId=` | Vuelve a leer el archivo |
+| `POST /api/v1/drafts/{id}/approve?tenantId=` | Empieza a usar el texto revisado (`&replace=true` pisa el que tenga el mismo título) |
 | `POST /api/v1/ask` | Responde una pregunta con fuentes |
 | `POST /api/v1/inbound-message` | Clasifica un mensaje entrante y sugiere una respuesta |
-| `GET /probar` | Página para cargar documentos y preguntar desde el navegador |
+| `GET /probar` | Página para subir, corregir y preguntar desde el navegador |
 | `GET /health` y `GET /metrics` | Estado y consumo |
 
 `/ask` acepta además `instructions` (rol y tono), `conversationHistory` (para repreguntas), `noAnswerReply` (qué decir si no encuentra) y `limit` (cuántos fragmentos usar). `/api/v1/patient-message` sigue funcionando como alias de `inbound-message`.
 
 El detalle de cada campo está en [`openapi.yaml`](openapi.yaml).
 
-## Claves por proyecto
+## Una clave para cada app
 
 En `.env`:
 
 ```
-API_KEYS=clave-de-la-tienda:mi-tienda,clave-del-blog:blog|blog-pruebas,clave-maestra:*
+API_KEYS=clave-maestra:*,clave-de-la-web:leer=publicos,clave-de-la-intranet:leer=publicos|personal,clave-de-rrhh:personal
 ```
 
-Cada clave accede solo a los proyectos que lista. **Sin `API_KEYS`, el servicio queda abierto** a cualquiera que llegue a él: no lo publiques en internet así.
+Cada clave accede solo a los grupos que lista. Con `leer=` busca y pregunta, pero no puede subir, cambiar ni borrar, ni ver lo que falta revisar: usá esa para las apps. Sin `leer=` también administra los documentos de sus grupos, y con `*` entra a todos. Para generar una clave: `openssl rand -hex 24`. **Sin `API_KEYS`, el servicio queda abierto** a cualquiera que llegue a él: no lo publiques en internet así.
 
 ## Cambiar la clave y el modelo sin reiniciar
 
@@ -164,8 +209,10 @@ Cada cambio en `main` publica una imagen para ARM64 y x86, y el servidor la toma
 
 ## Límites
 
-- Recibe texto, no archivos: un PDF o un Word hay que convertirlo antes.
-- Cada documento admite hasta 50.000 caracteres. Los más largos van en partes, con distinto `documentId`.
+- Archivos de hasta 14 MB y 200 páginas. Los Word antiguos (`.doc`) hay que guardarlos como `.docx`. De un Word no se leen las imágenes que tenga adentro.
+- Los archivos se leen de a uno. Un escaneado largo puede tardar varios minutos.
+- Al aprobar un archivo se borra el original y queda solo el texto.
+- Un texto revisado admite hasta 500.000 caracteres; uno cargado directo por API, 50.000.
 - Está pensado para miles de fragmentos por proyecto. Para millones conviene una base vectorial dedicada.
 - Si cambiás el motor de búsqueda por significado, volvé a cargar los documentos. Hasta entonces se encuentran solo por palabras.
 

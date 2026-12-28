@@ -1,4 +1,4 @@
-import Fastify, { type FastifyReply } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import type { ZodError } from 'zod';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
@@ -8,11 +8,16 @@ import {
   TenantQuerySchema,
   DocumentParamsSchema,
   SearchRequestSchema,
-  AskRequestSchema
+  AskRequestSchema,
+  DraftParamsSchema,
+  DraftUploadQuerySchema,
+  DraftUpdateSchema,
+  DraftApproveQuerySchema
 } from './schemas.js';
 import { aiSettings, AiSettingsError, AiSettingsSchema } from './services/ai-settings.js';
 import { ApiKeys } from './auth.js';
 import { DEMO_PAGE, DEMO_PAGE_HEADERS } from './demo-page.js';
+import { DraftError, draftService } from './services/drafts.js';
 import { knowledgeService } from './services/knowledge.js';
 import { aiService } from './services/ai.js';
 import type { AIAnalysisResult, InferenceUnavailable } from './services/ai.js';
@@ -22,6 +27,16 @@ const startTime = Date.now();
 
 /** Endpoints accesibles sin clave aunque API_KEYS esté configurado. */
 const PUBLIC_PATHS = new Set(['/health', '/probar']);
+
+/** Lo que puede usar una clave de solo lectura, además de consultar por GET. Lo que no está acá, se rechaza. */
+const READ_ROUTES = new Set([
+  '/api/v1/knowledge/search', '/api/v1/ask', '/api/v1/inbound-message', '/api/v1/patient-message'
+]);
+/** Los borradores todavía no están aprobados: no los ve una app que solo consulta. */
+const DRAFTS_ROUTE = '/api/v1/drafts';
+
+const MAX_FILE_BYTES = 14 * 1024 * 1024; // En base64 crece un tercio, y Gemini admite 20 MB por pedido.
+const MAX_DRAFT_BYTES = 3 * 1024 * 1024;
 
 function apiKeyFrom(headers: Record<string, unknown>): string | undefined {
   const bearer = /^Bearer (.+)$/i.exec(String(headers.authorization || ''))?.[1];
@@ -61,41 +76,57 @@ export function buildApp() {
     metricsService.recordRequest(request.url);
   });
 
-  // Con API_KEYS configurado, cada clave solo accede a sus proyectos (tenantId)
-  app.addHook('preHandler', async (request, reply) => {
-    // La configuración vale para todos los proyectos: pide una clave con '*', y sin API_KEYS no existe.
-    if ((request.routeOptions.url || '').startsWith('/api/v1/admin/')) {
-      const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
-      if (apiKeys.enabled && !tenants) {
+  const forbidden = (reply: FastifyReply, message: string) => reply.status(403).send({ error: 'FORBIDDEN', message });
+
+  /** true si la clave no tiene acceso al tenantId que viene en el pedido. */
+  const outsideTenant = (tenants: Set<string>, source: unknown) => {
+    const tenantId = (source as { tenantId?: unknown } | null | undefined)?.tenantId;
+    return tenantId !== undefined && !ApiKeys.allows(tenants, String(tenantId));
+  };
+
+  // La clave se comprueba antes de recibir el cuerpo: sin permiso no se sube ningún archivo.
+  app.addHook('preParsing', async (request, reply) => {
+    const route = request.routeOptions.url || '';
+    const key = apiKeyFrom(request.headers);
+    const tenants = apiKeys.tenantsFor(key);
+    const isAdmin = route.startsWith('/api/v1/admin/');
+
+    if (apiKeys.enabled && !PUBLIC_PATHS.has(route)) {
+      if (!tenants) {
         return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Clave de API ausente o inválida.' });
       }
-      if (!tenants?.has('*')) {
-        return reply.status(403).send({ error: 'FORBIDDEN', message: 'Hace falta una clave con acceso a todos los proyectos.' });
+      const reads = ['GET', 'HEAD'].includes(request.method) || READ_ROUTES.has(route);
+      if (!apiKeys.canWrite(key) && (!reads || isAdmin || route.startsWith(DRAFTS_ROUTE))) {
+        return forbidden(reply, 'La clave es de solo lectura.');
       }
-      return;
+      if (outsideTenant(tenants, request.query)) return forbidden(reply, 'La clave no tiene acceso a ese tenantId.');
     }
-    if (!apiKeys.enabled || PUBLIC_PATHS.has(request.routeOptions.url || '')) return;
-
-    const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
-    if (!tenants) {
-      return reply.status(401).send({ error: 'UNAUTHORIZED', message: 'Clave de API ausente o inválida.' });
-    }
-    for (const source of [request.body, request.query]) {
-      const tenantId = (source as { tenantId?: unknown } | null | undefined)?.tenantId;
-      if (tenantId !== undefined && !ApiKeys.allows(tenants, String(tenantId))) {
-        return reply.status(403).send({ error: 'FORBIDDEN', message: 'La clave no tiene acceso a ese tenantId.' });
-      }
+    // La configuración vale para todos los proyectos: pide una clave con '*', y sin API_KEYS no existe.
+    if (isAdmin && !tenants?.has('*')) {
+      return forbidden(reply, 'Hace falta una clave con acceso a todos los proyectos.');
     }
   });
 
+  app.addHook('preHandler', async (request, reply) => {
+    const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
+    if (tenants && outsideTenant(tenants, request.body)) return forbidden(reply, 'La clave no tiene acceso a ese tenantId.');
+  });
+
   app.setErrorHandler((error: any, request, reply) => {
-    if (error instanceof AiSettingsError) {
+    if (error instanceof AiSettingsError || error instanceof DraftError) {
       return reply.status(error.statusCode).send({ error: error.code, message: error.message });
     }
     if (error.statusCode === 429) {
       return reply.status(429).send({
         error: 'TOO_MANY_REQUESTS',
         message: error.message || 'Límite de peticiones excedido.'
+      });
+    }
+
+    if (error.statusCode === 413) {
+      return reply.status(413).send({
+        error: 'PAYLOAD_TOO_LARGE',
+        message: `El pedido es demasiado grande. Los archivos pueden tener hasta ${MAX_FILE_BYTES / 1024 / 1024} MB.`
       });
     }
 
@@ -130,9 +161,15 @@ export function buildApp() {
 
   // Qué puede hacer la clave: con esto la página no pide escribir el proyecto.
   app.get('/api/v1/me', async (request) => {
-    const tenants = apiKeys.tenantsFor(apiKeyFrom(request.headers));
-    const admin = Boolean(tenants?.has('*'));
-    return { admin, projects: !tenants || admin ? knowledgeService.listTenants() : [...tenants].sort() };
+    const key = apiKeyFrom(request.headers);
+    const tenants = apiKeys.tenantsFor(key);
+    const all = !tenants || tenants.has('*');
+    const canWrite = apiKeys.canWrite(key);
+    return {
+      admin: Boolean(tenants?.has('*')) && canWrite,
+      canWrite,
+      projects: [...new Set(all ? [...knowledgeService.listTenants(), ...apiKeys.knownTenants] : tenants)].sort()
+    };
   });
 
   // Clave y modelo de Gemini. La clave entra, pero no vuelve a salir.
@@ -172,6 +209,67 @@ export function buildApp() {
     if (!knowledgeService.deleteDocument(query.data.tenantId, params.data.documentId)) {
       return reply.status(404).send({ error: 'NOT_FOUND', message: 'El documento no existe.' });
     }
+    return reply.status(204).send();
+  });
+
+  // Archivos: se suben, se les saca el texto en segundo plano y una persona lo revisa antes de usarlo
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
+
+  app.post(DRAFTS_ROUTE, { bodyLimit: MAX_FILE_BYTES }, async (request, reply) => {
+    const query = DraftUploadQuerySchema.safeParse(request.query);
+    if (!query.success) return badRequest(reply, query.error);
+    if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
+      return reply.status(400).send({
+        error: 'BAD_REQUEST', message: 'Falta el archivo. Va en el cuerpo, con Content-Type: application/octet-stream.'
+      });
+    }
+    return reply.status(202).send(draftService.create(query.data.tenantId, query.data.filename, request.body));
+  });
+
+  app.get(DRAFTS_ROUTE, async (request, reply) => {
+    const query = TenantQuerySchema.safeParse(request.query);
+    if (!query.success) return badRequest(reply, query.error);
+    return { drafts: draftService.list(query.data.tenantId) };
+  });
+
+  /** Valida lo que comparten las rutas de un borrador: su id y el grupo. */
+  const draftRoute = (
+    method: 'GET' | 'PUT' | 'POST' | 'DELETE',
+    suffix: string,
+    handler: (tenantId: string, draftId: string, request: FastifyRequest, reply: FastifyReply) => unknown,
+    querySchema: typeof TenantQuerySchema | typeof DraftApproveQuerySchema = TenantQuerySchema
+  ) => app.route({
+    method,
+    url: `${DRAFTS_ROUTE}/:draftId${suffix}`,
+    bodyLimit: MAX_DRAFT_BYTES,
+    handler: async (request, reply) => {
+      const params = DraftParamsSchema.safeParse(request.params);
+      if (!params.success) return badRequest(reply, params.error);
+      const query = querySchema.safeParse(request.query);
+      if (!query.success) return badRequest(reply, query.error);
+      return handler(query.data.tenantId, params.data.draftId, request, reply);
+    }
+  });
+
+  draftRoute('GET', '', (tenantId, id) => draftService.get(tenantId, id));
+  draftRoute('GET', '/file', (tenantId, id, _request, reply) => {
+    const { type, file } = draftService.file(tenantId, id);
+    return reply.headers({
+      'Content-Type': type, 'Content-Disposition': 'attachment', 'X-Content-Type-Options': 'nosniff'
+    }).send(file);
+  });
+  draftRoute('PUT', '', (tenantId, id, request, reply) => {
+    const body = DraftUpdateSchema.safeParse(request.body);
+    if (!body.success) return badRequest(reply, body.error);
+    return draftService.update(tenantId, id, body.data.title, body.data.content);
+  });
+  draftRoute('POST', '/retry', (tenantId, id, _request, reply) => reply.status(202).send(draftService.retry(tenantId, id)));
+  draftRoute('POST', '/approve', async (tenantId, id, request, reply) => {
+    const replace = (request.query as { replace?: string }).replace === 'true';
+    return reply.status(201).send({ status: 'indexed', ...await draftService.approve(tenantId, id, replace) });
+  }, DraftApproveQuerySchema);
+  draftRoute('DELETE', '', (tenantId, id, _request, reply) => {
+    draftService.discard(tenantId, id);
     return reply.status(204).send();
   });
 

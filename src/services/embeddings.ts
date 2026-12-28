@@ -16,6 +16,8 @@ export interface EmbeddingProvider {
 }
 
 const TIMEOUT_MS = 20000;
+/** Quien pregunta está esperando: si Gemini demora, se responde con la búsqueda por palabras. */
+const QUERY_TIMEOUT_MS = 4000;
 const BATCH_SIZE = 50;
 
 /** Formato de recuperación que documentan gemini-embedding-2 y embeddinggemma. */
@@ -59,7 +61,8 @@ class GeminiEmbeddings implements EmbeddingProvider {
 
   embed(inputs: EmbeddingInput[], purpose: EmbeddingPurpose) {
     return embedInBatches(inputs.map(i => withTaskPrefix(i, purpose)), async batch => {
-      const client = new GoogleGenAI({ apiKey: this.apiKey()!, httpOptions: { timeout: TIMEOUT_MS } });
+      const timeout = purpose === 'query' ? QUERY_TIMEOUT_MS : TIMEOUT_MS;
+      const client = new GoogleGenAI({ apiKey: this.apiKey()!, httpOptions: { timeout } });
       const response = await client.models.embedContent({
         model: this.model,
         // Un Content por texto: con strings sueltos este modelo devuelve un único vector agregado.

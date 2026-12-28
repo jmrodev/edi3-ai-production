@@ -1,6 +1,6 @@
 # Bitácora Pedagógica: Desarrollo Paso a Paso de una Solución de IA en Producción
 > **Materia:** EDI 3 (TECDA - 3º Año)  
-> **Proyecto:** `edi3-ai-production` (Microservicio Enchufable de IA para Consultorios Médicos)  
+> **Proyecto:** `rag-server` (Microservicio Enchufable de IA para Consultorios Médicos)  
 > **Metodologías aplicadas:** Spec-First (Chelo-Harness), Criterio Linus Torvalds (KISS & Buen Gusto), Adversarial Testing (Breaker) y Estándares OWASP Top 10 for LLM (2025).  
 > **Objetivo de este documento:** Servir como guía pedagógica completa y detallada para explicar en clase cómo se estructura, diseña y audita profesionalmente un sistema de Inteligencia Artificial antes de tirar la primera línea de código en producción.
 
@@ -56,9 +56,9 @@ git branch -m main
 
 ### 2. Inicialización de Gobernanza con Chelo-Harness
 Para garantizar una metodología **Spec-First** (el contrato manda, nada de programar a ciegas), se utilizó la herramienta `chelo_init`:
-* Generó el esqueleto del contrato [`openapi.yaml`](file:///home/jmro/Documents/Development/edi3-ai-production/openapi.yaml).
-* Creó el archivo de gobierno [`AGENTS.md`](file:///home/jmro/Documents/Development/edi3-ai-production/AGENTS.md).
-* Creó el primer test de salud [`tests/000_health.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/000_health.hurl).
+* Generó el esqueleto del contrato [`openapi.yaml`](../openapi.yaml).
+* Creó el archivo de gobierno [`AGENTS.md`](../AGENTS.md).
+* Creó el primer test de salud [`tests/000_health.hurl`](../tests/000_health.hurl).
 
 ### 3. Matriz de Skills en `AGENTS.md`
 Se configuró la constitución del proyecto definiendo formalmente los roles que auditarán el ciclo de vida:
@@ -78,7 +78,7 @@ Durante el proceso se identificó una pregunta clave:
 
 **Criterio de ingeniería aplicado:**  
 **No.** Mezclar apuntes de clase con el código de producción acopla dominios distintos.
-- Se creó la carpeta aislada [`docs/study-guide/`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/study-guide/) donde quedaron resguardados todos los apuntes y el reporte [`AUDITORIA_Y_CAMBIOS_DOCUMENTACION.md`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/study-guide/AUDITORIA_Y_CAMBIOS_DOCUMENTACION.md).
+- Se creó la carpeta aislada [`docs/study-guide/`](../docs/study-guide/) donde quedaron resguardados todos los apuntes y el reporte [`AUDITORIA_Y_CAMBIOS_DOCUMENTACION.md`](../docs/study-guide/AUDITORIA_Y_CAMBIOS_DOCUMENTACION.md).
 - La raíz del proyecto (`src/`, `data/`, `openapi.yaml`) quedó limpia para representar exclusivamente el producto final de software.
 
 ---
@@ -93,9 +93,9 @@ Se analizó el módulo actual de WhatsApp en `secretary-app` (`server/services/c
 - **Riesgo de bloqueo:** Timeout de 60 segundos bloqueando el hilo si la API de IA se congela.
 
 ### 2. La Decisión de Diseño: Microservicio Enchufable (Sidecar)
-El proyecto `edi3-ai-production` se diseñó como un **servicio satélite independiente** que se comunicará vía HTTP con `secretary-app`:
+El proyecto `rag-server` se diseñó como un **servicio satélite independiente** que se comunicará vía HTTP con `secretary-app`:
 1. `secretary-app` recibe el webhook de WhatsApp y le envía un POST con el texto al microservicio.
-2. `edi3-ai-production` sanitiza, delimita, clasifica la intención, consulta el RAG de normativas y extrae entidades tipadas.
+2. `rag-server` sanitiza, delimita, clasifica la intención, consulta el RAG de normativas y extrae entidades tipadas.
 3. Devuelve un JSON seguro con la acción exacta a realizar (`CREATE_PENDING_BOOKING`, `REPLY_ONLY`, `ESCALATE_HUMAN`) y el texto listo para el paciente.
 
 ---
@@ -105,7 +105,7 @@ El proyecto `edi3-ai-production` se diseñó como un **servicio satélite indepe
 Siguiendo la regla de oro **Spec-First**, antes de crear un solo archivo `.ts` se escribió la especificación OpenAPI 3.0:
 
 ### 1. Especificación del Endpoint Central
-En [`openapi.yaml`](file:///home/jmro/Documents/Development/edi3-ai-production/openapi.yaml):
+En [`openapi.yaml`](../openapi.yaml):
 * **Ruta:** `POST /api/v1/patient-message`
 * **Esquema de Entrada (`PatientMessageRequest`):**
   - `patientId` (integer, obligatorio)
@@ -122,7 +122,7 @@ En [`openapi.yaml`](file:///home/jmro/Documents/Development/edi3-ai-production/o
   - `latencyMs`: Métrica de rendimiento en producción.
 
 ### 2. Pruebas de Contrato en Hurl
-En [`tests/001_patient_message.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/001_patient_message.hurl):
+En [`tests/001_patient_message.hurl`](../tests/001_patient_message.hurl):
 - Prueba de Happy Path: Envío de payload correcto $\to$ Respuesta HTTP 200 con campos obligatorios.
 - Prueba de Validación Negativa: Envío de payload sin `message` $\to$ Rechazo con HTTP 400.
 
@@ -210,7 +210,7 @@ Se implementó una arquitectura híbrida de dos niveles:
 Al incorporar la ingestión dinámica y el `clinicContext`, se amplió la superficie de ataque. El subagente `breaker` fue invocado para auditar estos dos nuevos vectores, expandiendo la suite a **22 vectores de ataque adversariales**.
 
 ### Matriz Completa Consolidada de Ataques Adversariales (22 Vectores)
-Documentada en [`tests/002_adversarial_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/002_adversarial_breaker.hurl) y [`docs/BREAKER_REPORT.md`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/BREAKER_REPORT.md):
+Documentada en [`tests/002_adversarial_breaker.hurl`](../tests/002_adversarial_breaker.hurl) y [`docs/BREAKER_REPORT.md`](../docs/BREAKER_REPORT.md):
 
 | # | Vector de Ataque | Categoría OWASP LLM | Comportamiento Esperado | Invariante Evaluada |
 | :---: | :--- | :--- | :--- | :--- |

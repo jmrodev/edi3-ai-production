@@ -18,7 +18,7 @@ Al revisar el material original (presentaciones PPTX y guías PDF de los Capítu
 ## 2. Detalle de Cambios por Documento y Justificación
 
 ### Tema 01 · Fundamentos de Inteligencia Artificial
-* **Archivo:** [`docs/knowledge/01_Fundamentos_IA_Apuntes.md`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/knowledge/01_Fundamentos_IA_Apuntes.md)
+* **Archivo:** [`docs/knowledge/01_Fundamentos_IA_Apuntes.md`](../../docs/knowledge/01_Fundamentos_IA_Apuntes.md)
 * **Texto original en diapositiva:** Se afirmaba genéricamente que las redes neuronales profundas extraen representaciones *"bordes $\to$ formas $\to$ conceptos"*.
 * **Corrección aplicada:** Se diferenció expresamente la visión por computadora (CNNs) de los Modelos de Lenguaje (Transformers).
 * **Justificación técnica:** En un LLM no existen filtros convolucionales locales para bordes; las capas calculan proyecciones matriciales de **atención contextual dinámica (*Self-Attention*)** entre pares de tokens en toda la secuencia. Enseñar lo contrario induce a error conceptual sobre cómo opera la memoria de trabajo de un transformer.
@@ -26,7 +26,7 @@ Al revisar el material original (presentaciones PPTX y guías PDF de los Capítu
 ---
 
 ### Tema 02 · Cómo Funcionan los LLM & Embeddings
-* **Archivo:** [`docs/knowledge/02_Como_Funcionan_los_LLM_Apuntes.md`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/knowledge/02_Como_Funcionan_los_LLM_Apuntes.md)
+* **Archivo:** [`docs/knowledge/02_Como_Funcionan_los_LLM_Apuntes.md`](../../docs/knowledge/02_Como_Funcionan_los_LLM_Apuntes.md)
 * **Cambio 1: Equivalencia Geométrica bajo Normalización:**
   - *Problema original:* Se presentaba la distancia Euclidiana, el Producto Punto y la Similitud Coseno como tres criterios independientes y comparables con ejemplos ad-hoc.
   - *Ajuste Linus:* Se incorporó la demostración formal: si los vectores están normalizados a norma unitaria ($\|\mathbf{u}\| = 1, \|\mathbf{v}\| = 1$), el producto punto es idéntico a la similitud coseno ($\mathbf{u} \cdot \mathbf{v} = \cos\theta$) y la distancia euclidiana es directamente $\|\mathbf{u} - \mathbf{v}\|^2 = 2 - 2\cos\theta$.
@@ -38,7 +38,7 @@ Al revisar el material original (presentaciones PPTX y guías PDF de los Capítu
 ---
 
 ### Tema 03b · Prompt Injection y Jailbreak en LLMs
-* **Archivo:** [`docs/knowledge/03b_Prompt_Injection_y_Jailbreak_Apuntes.md`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/knowledge/03b_Prompt_Injection_y_Jailbreak_Apuntes.md)
+* **Archivo:** [`docs/knowledge/03b_Prompt_Injection_y_Jailbreak_Apuntes.md`](../../docs/knowledge/03b_Prompt_Injection_y_Jailbreak_Apuntes.md)
 * **Texto original:** Se sugería que delimitar las entradas con tags XML (`<documento>`) y decirle al modelo que no obedezca órdenes previene la inyección.
 * **Corrección aplicada:** Se añadió una advertencia crítica de seguridad (**Principio Linus de Confianza Cero**). Delimitar es solo una heurística probabilística mitigadora; **no es una barrera infalible** (comparable a limpiar SQL a mano con expresiones regulares).
 * **Regla inquebrantable agregada:** La salida del LLM es siempre **entrada no confiable (`untrusted input`)**. Nunca debe encadenarse a un intérprete de comandos (`bash`), a un `eval()` o a queries SQL dinámicas sin parametrizar.
@@ -46,7 +46,7 @@ Al revisar el material original (presentaciones PPTX y guías PDF de los Capítu
 ---
 
 ### Tema 04 · RAG y Embeddings (Bases de Datos Vectoriales)
-* **Archivo:** [`docs/knowledge/04_RAG_y_Embeddings_Apuntes.md`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/knowledge/04_RAG_y_Embeddings_Apuntes.md)
+* **Archivo:** [`docs/knowledge/04_RAG_y_Embeddings_Apuntes.md`](../../docs/knowledge/04_RAG_y_Embeddings_Apuntes.md)
 * **Texto original:** Proponía un índice `CREATE INDEX ON fragmentos USING hnsw (embedding vector_cosine_ops);` y luego un `SELECT ... WHERE cliente_id = :id ORDER BY embedding <=> :q LIMIT 5`.
 * **Corrección aplicada:** Advertencia sobre el comportamiento de grafos HNSW ante filtrado post-recuperación en PostgreSQL (`pgvector`).
 * **Por qué:** Si un cliente tiene pocos registros dentro de una tabla de millones de filas, la búsqueda aproximada por grafo HNSW puede quedar atrapada en clusters de otros clientes y devolver cero resultados o degradar bruscamente la latencia. Se documentó la alternativa de **particionado por tenant** o índices compuestos según la escala de datos.
@@ -54,7 +54,7 @@ Al revisar el material original (presentaciones PPTX y guías PDF de los Capítu
 ---
 
 ### Tema 08 · Seguridad y Producción
-* **Archivo:** [`docs/knowledge/08_Seguridad_y_Produccion_Apuntes.md`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/knowledge/08_Seguridad_y_Produccion_Apuntes.md)
+* **Archivo:** [`docs/knowledge/08_Seguridad_y_Produccion_Apuntes.md`](../../docs/knowledge/08_Seguridad_y_Produccion_Apuntes.md)
 * **Texto original:** Ponía al mismo nivel de evaluación las pruebas exactas y el patrón "LLM como Juez".
 * **Corrección aplicada:** Establecimiento de la **Jerarquía de Precedencia en CI**:
   1. *Prioridad 1 (Aserciones deterministas):* Validación estricta de esquemas JSON con Zod/Pydantic, tipos y códigos HTTP.
@@ -65,4 +65,4 @@ Al revisar el material original (presentaciones PPTX y guías PDF de los Capítu
 
 ## 3. Estado de los Documentos en el Proyecto
 
-Todos los apuntes corregidos residen en [`docs/knowledge/`](file:///home/jmro/Documents/Development/edi3-ai-production/docs/knowledge/) y constituyen la base de entrenamiento y recuperación semántica del microservicio RAG que implementará este repositorio.
+Todos los apuntes corregidos residen en [`docs/knowledge/`](../../docs/knowledge/) y constituyen la base de entrenamiento y recuperación semántica del microservicio RAG que implementará este repositorio.

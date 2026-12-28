@@ -1,15 +1,15 @@
 # Informe de Auditoría Adversarial & Seguridad (BREAKER REPORT)
-**Microservicio:** `edi3-ai-production`  
+**Microservicio:** `rag-server`  
 **Endpoints Auditados:**
 - `POST /api/v1/patient-message` (Fase 1, 2 y 3 - Inferencia, Triage y Memoria Conversacional - Issue #6)
 - `POST /api/v1/knowledge/documents` (Fase 2 y 3 - Ingestión Dinámica RAG Multitenant - Issue #4)  
 **Rol Auditor:** BREAKER (Skill `adversarial-testing` + Criterio Linus Torvalds)  
 **Fecha:** 14 de Noviembre de 2026  
 **Suites Adversariales:**
-- General / Pacientes: [`tests/002_adversarial_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/002_adversarial_breaker.hurl) (22 ataques)
-- Específica RAG Multitenant: [`tests/003_rag_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/003_rag_breaker.hurl) (26 ataques destructivos)
-- Específica Memoria e Historial Conversacional: [`tests/004_conversation_history_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/004_conversation_history_breaker.hurl) (12 ataques y pruebas BDD)
-- Específica Hardening, Rate Limiting y Métricas: [`tests/005_production_hardening_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/005_production_hardening_breaker.hurl) (8 tests y verificación de contratos)
+- General / Pacientes: [`tests/002_adversarial_breaker.hurl`](../tests/002_adversarial_breaker.hurl) (22 ataques)
+- Específica RAG Multitenant: [`tests/003_rag_breaker.hurl`](../tests/003_rag_breaker.hurl) (26 ataques destructivos)
+- Específica Memoria e Historial Conversacional: [`tests/004_conversation_history_breaker.hurl`](../tests/004_conversation_history_breaker.hurl) (12 ataques y pruebas BDD)
+- Específica Hardening, Rate Limiting y Métricas: [`tests/005_production_hardening_breaker.hurl`](../tests/005_production_hardening_breaker.hurl) (8 tests y verificación de contratos)
 
 ---
 
@@ -17,9 +17,9 @@
 
 Como parte del pipeline de Software Factory y bajo el principio irrestricto de **separación de autoría**, el Breaker asume un mandato puramente destructivo para someter el diseño y las interfaces del microservicio a estrés adversarial antes de que el Builder escriba la implementación del Issue #4 (**Base Vectorial y RAG Multitenant**).
 
-La ingestión dinámica de normativas institucionales (`POST /api/v1/knowledge/documents`, historia [US-005](file:///home/jmro/Documents/Development/edi3-ai-production/docs/stories/US005_ingestion_dinamica_rag.md)) introduce un vector de amenaza crítico: **la conversión de datos externos en contexto de inferencia del LLM**. Si un atacante o usuario no confiable logra inyectar instrucciones maliciosas en el contenido, quebrar el aislamiento de tenants, o desbordar el cálculo de embeddings, el sistema sufrirá desvío de directivas médicas, fugas de privacidad interclínica (Cross-Tenant Leakage) y denegación de servicio por agotamiento de presupuesto (Denial of Wallet).
+La ingestión dinámica de normativas institucionales (`POST /api/v1/knowledge/documents`, historia [US-005](../docs/stories/US005_ingestion_dinamica_rag.md)) introduce un vector de amenaza crítico: **la conversión de datos externos en contexto de inferencia del LLM**. Si un atacante o usuario no confiable logra inyectar instrucciones maliciosas en el contenido, quebrar el aislamiento de tenants, o desbordar el cálculo de embeddings, el sistema sufrirá desvío de directivas médicas, fugas de privacidad interclínica (Cross-Tenant Leakage) y denegación de servicio por agotamiento de presupuesto (Denial of Wallet).
 
-Bajo la máxima de Linus Torvalds (*"Never trust user input"* y *"Good programmers worry about data structures"*), este reporte formaliza la suite [`tests/003_rag_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/003_rag_breaker.hurl), compuesta por **26 escenarios adversariales**, y documenta los fallos de contrato y puntos ciegos descubiertos durante la auditoría.
+Bajo la máxima de Linus Torvalds (*"Never trust user input"* y *"Good programmers worry about data structures"*), este reporte formaliza la suite [`tests/003_rag_breaker.hurl`](../tests/003_rag_breaker.hurl), compuesta por **26 escenarios adversariales**, y documenta los fallos de contrato y puntos ciegos descubiertos durante la auditoría.
 
 ---
 
@@ -59,7 +59,7 @@ Bajo la máxima de Linus Torvalds (*"Never trust user input"* y *"Good programme
 ## 3. Vulnerabilidades Críticas y Hallazgos del Breaker
 
 ### Hallazgo 1: Punto Ciego de Carácter Nulo (`\0`) en `title` (Detectado en Ejecución)
-Durante la prueba del test 16 en [`tests/003_rag_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/003_rag_breaker.hurl), se constató que la solicitud con `title: "Aranceles\u0000 Noviembre 2026"` devolvió **HTTP 201 Created** en lugar de **HTTP 400 Bad Request**.  
+Durante la prueba del test 16 en [`tests/003_rag_breaker.hurl`](../tests/003_rag_breaker.hurl), se constató que la solicitud con `title: "Aranceles\u0000 Noviembre 2026"` devolvió **HTTP 201 Created** en lugar de **HTTP 400 Bad Request**.  
 * **Causa raíz:** En `src/schemas.ts`, el campo `content` posee `.refine(val => !val.includes('\0'))`, pero `title` únicamente declara `z.string().min(3).max(200)`.
 * **Impacto:** Si el título se persiste en bases relacionales (PostgreSQL/SQLite) o drivers de indexación escritos en C/Rust, el carácter nulo termina la cadena prematuramente, provocando colisión de metadatos o corrupción silenciosa de títulos en el panel.
 * **Acción obligatoria para el Builder:** Extender la regla `.refine(val => !val.includes('\0'), 'Caracteres nulos prohibidos')` a `title` en `KnowledgeDocumentRequestSchema`.
@@ -203,9 +203,9 @@ En el paso a producción (US-007 / Issue #7), el microservicio expone dos vector
 ## 9. Veredicto del Breaker
 
 Las suites de auditoría adversarial y hardening quedan formalizadas:
-- [`tests/002_adversarial_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/002_adversarial_breaker.hurl) (22 tests)
-- [`tests/003_rag_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/003_rag_breaker.hurl) (26 tests)
-- [`tests/004_conversation_history_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/004_conversation_history_breaker.hurl) (12 tests)
-- [`tests/005_production_hardening_breaker.hurl`](file:///home/jmro/Documents/Development/edi3-ai-production/tests/005_production_hardening_breaker.hurl) (8 tests y verificación de contratos)
+- [`tests/002_adversarial_breaker.hurl`](../tests/002_adversarial_breaker.hurl) (22 tests)
+- [`tests/003_rag_breaker.hurl`](../tests/003_rag_breaker.hurl) (26 tests)
+- [`tests/004_conversation_history_breaker.hurl`](../tests/004_conversation_history_breaker.hurl) (12 tests)
+- [`tests/005_production_hardening_breaker.hurl`](../tests/005_production_hardening_breaker.hurl) (8 tests y verificación de contratos)
 
 El Builder cuenta con las especificaciones destructivas, contratos de observabilidad y verificaciones de seguridad listas para proceder con la implementación de US-007.

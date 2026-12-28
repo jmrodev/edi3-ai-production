@@ -2,7 +2,7 @@
 export const DEMO_PAGE_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; form-action 'none'; frame-ancestors 'none'"
 };
 
 export const DEMO_PAGE = `<!DOCTYPE html>
@@ -32,6 +32,16 @@ export const DEMO_PAGE = `<!DOCTYPE html>
   nav button[aria-pressed="true"] { background: #1f5f4f; color: #fff; }
   ol { padding-left: 1.25rem; }
   .secundario { background: #5a6662; }
+  .peligro { background: #8a2f2f; }
+  #revisar { border: 1px solid #7d8a86; border-radius: 4px; padding: 0 1rem 1rem; margin-top: 1rem; }
+  #texto { min-height: 22rem; }
+  #original-contenido { max-height: 26rem; overflow: auto; }
+  #original img { max-width: 100%; border: 1px solid #7d8a86; }
+  #borradores { list-style: none; padding: 0; }
+  #borradores li { padding: .5rem 0; border-top: 1px solid #d5dbd9; }
+  #borradores li button { background: #1f5f4f; }
+  #borradores li .peligro { background: #8a2f2f; }
+  .aviso { display: block; color: #5a4300; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -47,13 +57,13 @@ export const DEMO_PAGE = `<!DOCTYPE html>
 
 <div id="app" hidden>
   <div id="elegir-proyecto">
-    <label for="proyecto">Proyecto</label>
+    <label for="proyecto">Grupo de documentos</label>
     <select id="proyecto"></select>
-    <input id="proyecto-nuevo" aria-label="Nombre del proyecto nuevo" placeholder="nombre-del-proyecto" pattern="[a-z0-9_\\-]{2,64}" hidden>
+    <input id="proyecto-nuevo" aria-label="Nombre del grupo nuevo, en minúsculas y sin espacios" placeholder="nombre-del-grupo" pattern="[a-z0-9_\\-]{2,64}" hidden>
   </div>
   <nav aria-label="Secciones">
     <button type="button" data-tab="preguntas" aria-pressed="true">Preguntar</button>
-    <button type="button" data-tab="docs" aria-pressed="false">Documentos</button>
+    <button type="button" data-tab="docs" id="tab-docs" aria-pressed="false">Documentos</button>
     <button type="button" data-tab="ia" id="tab-ia" aria-pressed="false" hidden>Configurar IA</button>
   </nav>
 
@@ -67,16 +77,47 @@ export const DEMO_PAGE = `<!DOCTYPE html>
   </section>
 
   <section id="docs" hidden>
+    <h2>Subir archivos</h2>
+    <form id="subir">
+      <label for="archivos">PDF, Word (.docx), texto o fotos, de hasta 14 MB cada uno</label>
+      <input id="archivos" type="file" multiple required accept=".pdf,.docx,.txt,.md,.csv,image/jpeg,image/png,image/webp,image/heic,image/heif">
+      <button>Subir</button>
+    </form>
+    <p id="estado-subir" aria-live="polite"></p>
+
+    <div id="pendientes" hidden>
+      <h2>Para revisar</h2>
+      <p>Todavía no se usan en las respuestas.</p>
+      <ul id="borradores"></ul>
+    </div>
+
+    <form id="revisar" hidden>
+      <h2 id="revisar-titulo" tabindex="-1"></h2>
+      <p id="revisar-nota" class="aviso"></p>
+      <details id="original"><summary>Ver el original</summary><div id="original-contenido"></div></details>
+      <label for="titulo-borrador">Título</label>
+      <input id="titulo-borrador" required minlength="3" maxlength="200">
+      <label for="texto">Texto: corregí lo que haga falta</label>
+      <textarea id="texto" required minlength="10" maxlength="500000"></textarea>
+      <button id="aprobar" value="aprobar">Usar este documento</button>
+      <button value="guardar" class="secundario">Guardar y seguir después</button>
+      <button id="cerrar" type="button" class="secundario">Cerrar sin guardar</button>
+      <p id="estado-revisar" aria-live="polite"></p>
+    </form>
+
+    <h2>Documentos en uso</h2>
     <ul id="documentos"></ul>
     <p id="estado" aria-live="polite"></p>
-    <h2>Agregar un documento</h2>
-    <form id="cargar">
-      <label for="titulo">Título</label>
-      <input id="titulo" required minlength="3" maxlength="200">
-      <label for="contenido">Texto</label>
-      <textarea id="contenido" required minlength="10" maxlength="50000"></textarea>
-      <button>Agregar</button>
-    </form>
+    <details>
+      <summary>Escribir un documento a mano</summary>
+      <form id="cargar">
+        <label for="titulo">Título</label>
+        <input id="titulo" required minlength="3" maxlength="200">
+        <label for="contenido">Texto</label>
+        <textarea id="contenido" required minlength="10" maxlength="50000"></textarea>
+        <button>Agregar</button>
+      </form>
+    </details>
   </section>
 
   <section id="ia" hidden>
@@ -107,10 +148,12 @@ const tenant = () => $('proyecto').value === NUEVO ? $('proyecto-nuevo').value.t
 
 async function api(method, path, body) {
   const headers = { 'x-api-key': $('clave').value };
-  if (body) headers['Content-Type'] = 'application/json';
-  const res = await fetch(path, { method, headers, body: body && JSON.stringify(body) });
-  const data = res.status === 204 ? null : await res.json();
-  if (!res.ok) throw new Error(data.message);
+  const isFile = body instanceof Blob;
+  if (body) headers['Content-Type'] = isFile ? 'application/octet-stream' : 'application/json';
+  const res = await fetch(path, { method, headers, body: isFile ? body : body && JSON.stringify(body) });
+  const isJson = (res.headers.get('content-type') || '').includes('json');
+  const data = res.status === 204 ? null : isJson ? await res.json() : await res.blob();
+  if (!res.ok) throw Object.assign(new Error(isJson ? data.message : 'el servidor respondió ' + res.status), { code: data.error });
   return data;
 }
 
@@ -178,8 +221,161 @@ async function list() {
     item.append(remove);
     return item;
   }));
-  return documents.length ? '' : 'Todavía no hay documentos en este proyecto.';
+  return documents.length ? '' : 'Todavía no hay documentos en este grupo.';
 }
+// ---- Archivos para revisar ----
+const draftUrl = (id, suffix = '', extra = '') =>
+  '/api/v1/drafts' + (id ? '/' + id : '') + suffix + '?tenantId=' + encodeURIComponent(tenant()) + extra;
+let reviewing = null; // { id, title, content } tal como están guardados
+let originalUrl = null;
+let refreshTimer = null;
+
+$('subir').addEventListener('submit', event => {
+  event.preventDefault();
+  run(event.submitter, $('estado-subir'), async () => {
+    if (!tenant()) throw new Error('primero elegí el grupo.');
+    const files = [...$('archivos').files];
+    const failed = [];
+    for (const [index, file] of files.entries()) {
+      $('estado-subir').textContent = 'Subiendo ' + (index + 1) + ' de ' + files.length + ': ' + file.name;
+      try { await api('POST', draftUrl('', '', '&filename=' + encodeURIComponent(file.name)), file); }
+      catch (err) { failed.push(file.name + ': ' + err.message); }
+    }
+    event.target.reset();
+    await listDrafts();
+    const done = files.length - failed.length;
+    return [done ? done + (done === 1 ? ' archivo subido.' : ' archivos subidos.') : '', ...failed.map(f => 'No se pudo subir ' + f)].join(' ');
+  });
+});
+
+function button(text, label, className, action) {
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.textContent = text;
+  element.setAttribute('aria-label', text + ' ' + label);
+  element.className = className;
+  element.addEventListener('click', () => run(element, $('estado-subir'), action));
+  return element;
+}
+
+async function listDrafts() {
+  clearTimeout(refreshTimer);
+  const group = tenant();
+  const { drafts } = await api('GET', draftUrl(''));
+  if (group !== tenant()) return; // Se cambió de grupo mientras cargaba.
+  $('pendientes').hidden = !drafts.length;
+  $('borradores').replaceChildren(...drafts.map(draft => {
+    const item = document.createElement('li');
+    const note = document.createElement('span');
+    note.className = 'aviso';
+    note.textContent = draft.status === 'processing' ? (draft.note || 'En espera') + '…' : draft.note || '';
+    item.append(draft.title);
+    if (draft.status === 'ready') item.append(button('Revisar', draft.title, '', () => openDraft(draft.id)));
+    if (draft.status === 'error') item.append(button('Reintentar', draft.title, '', async () => {
+      await api('POST', draftUrl(draft.id, '/retry'));
+      await listDrafts();
+      return '';
+    }));
+    item.append(button('Descartar', draft.title, 'peligro', async () => {
+      await api('DELETE', draftUrl(draft.id));
+      if (reviewing?.id === draft.id) closeDraft();
+      await listDrafts();
+      return 'Descartado: ' + draft.title;
+    }), note);
+    return item;
+  }));
+  if (drafts.some(draft => draft.status === 'processing')) {
+    refreshTimer = setTimeout(() => { if (!$('docs').hidden) listDrafts().catch(() => {}); }, 3000);
+  }
+}
+
+const hasChanges = () => reviewing
+  && ($('titulo-borrador').value !== reviewing.title || $('texto').value !== reviewing.content);
+
+function closeDraft() {
+  reviewing = null;
+  $('revisar').hidden = true;
+  $('original').open = false;
+  $('original-contenido').replaceChildren();
+  if (originalUrl) URL.revokeObjectURL(originalUrl);
+  originalUrl = null;
+}
+
+async function openDraft(id) {
+  if (reviewing?.id !== id && hasChanges()) throw new Error('hay cambios sin guardar en «' + reviewing.title + '».');
+  const draft = await api('GET', draftUrl(id));
+  closeDraft();
+  $('revisar-titulo').textContent = 'Revisar: ' + draft.filename;
+  $('revisar-nota').textContent = draft.note || '';
+  $('titulo-borrador').value = draft.title;
+  $('texto').value = draft.content;
+  // Se compara contra lo que quedó en los campos: el navegador puede ajustar los saltos de línea.
+  reviewing = { id, title: $('titulo-borrador').value, content: $('texto').value };
+  $('aprobar').textContent = 'Usar este documento';
+  $('aprobar').value = 'aprobar';
+  $('estado-revisar').textContent = '';
+  $('revisar').hidden = false;
+  $('revisar-titulo').focus();
+  return '';
+}
+
+$('original').addEventListener('toggle', async () => {
+  if (!$('original').open || originalUrl || !reviewing) return;
+  const id = reviewing.id;
+  try {
+    const file = await api('GET', draftUrl(id, '/file'));
+    if (reviewing?.id !== id) return;
+    originalUrl = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = originalUrl;
+    link.target = '_blank';
+    link.textContent = 'Abrir el archivo en otra pestaña';
+    const parts = [link];
+    if (file.type.startsWith('image/')) {
+      const image = document.createElement('img');
+      image.src = originalUrl;
+      image.alt = 'Archivo original';
+      parts.push(image);
+    }
+    $('original-contenido').replaceChildren(...parts);
+  } catch (err) { $('original-contenido').textContent = 'No se pudo abrir: ' + err.message; }
+});
+
+$('titulo-borrador').addEventListener('input', () => {
+  $('aprobar').textContent = 'Usar este documento';
+  $('aprobar').value = 'aprobar';
+});
+$('cerrar').addEventListener('click', closeDraft);
+$('revisar').addEventListener('submit', event => {
+  event.preventDefault();
+  const action = event.submitter?.value || 'guardar';
+  run(event.submitter, $('estado-revisar'), async () => {
+    const { id } = reviewing;
+    const title = $('titulo-borrador').value, content = $('texto').value;
+    await api('PUT', draftUrl(id), { title, content });
+    reviewing = { id, title, content };
+    if (action === 'guardar') {
+      await listDrafts();
+      return 'Guardado. Todavía no se usa.';
+    }
+    let result;
+    try {
+      result = await api('POST', draftUrl(id, '/approve', action === 'reemplazar' ? '&replace=true' : ''));
+    } catch (err) {
+      if (err.code !== 'ALREADY_EXISTS') throw err;
+      $('aprobar').textContent = 'Reemplazar el que está en uso';
+      $('aprobar').value = 'reemplazar';
+      return 'Ya hay un documento con ese título. Podés reemplazarlo o cambiar el título.';
+    }
+    closeDraft();
+    await Promise.all([list(), listDrafts()]);
+    $('estado-subir').textContent = 'Listo: «' + title + '» ya se usa.' + (result.searchMode === 'keyword'
+      ? ' Por ahora se encuentra solo por palabras, porque Gemini no respondió. Para completarlo, subilo de nuevo más tarde.' : '');
+    return '';
+  });
+});
+addEventListener('beforeunload', event => { if (hasChanges()) event.preventDefault(); });
+
 const admin = (method, body) => api(method, '/api/v1/admin/ai', body);
 let current;
 
@@ -214,13 +410,19 @@ $('volver').addEventListener('click', () => run($('volver'), $('estado-admin'), 
   return 'Se volvió a la clave y el modelo originales.';
 }));
 
+function loadDocs() {
+  if (!tenant()) return;
+  run(null, $('estado'), list);
+  listDrafts().catch(err => { $('estado-subir').textContent = 'No se pudo: ' + err.message; });
+}
+
 function show(tab) {
   for (const button of document.querySelectorAll('nav button')) {
     const active = button.dataset.tab === tab;
     button.setAttribute('aria-pressed', active);
     $(button.dataset.tab).hidden = !active;
   }
-  if (tab === 'docs') run(null, $('estado'), list);
+  if (tab === 'docs') loadDocs();
   if (tab === 'ia') run(null, $('estado-admin'), async () => showSettings(await admin('GET')));
 }
 for (const button of document.querySelectorAll('nav button')) button.addEventListener('click', () => show(button.dataset.tab));
@@ -230,19 +432,34 @@ function projectChanged() {
   showSources([]);
   $('respuesta').textContent = '';
   $('documentos').replaceChildren();
-  if (!$('docs').hidden && tenant()) run(null, $('estado'), list);
+  $('borradores').replaceChildren();
+  $('pendientes').hidden = true;
+  $('estado').textContent = $('estado-subir').textContent = '';
+  if (!$('docs').hidden) loadDocs();
 }
-$('proyecto').addEventListener('change', projectChanged);
-$('proyecto-nuevo').addEventListener('change', projectChanged);
+// El borrador abierto es del grupo anterior: no se cambia de grupo si se perderían correcciones.
+let lastGroup = ['', ''];
+for (const id of ['proyecto', 'proyecto-nuevo']) $(id).addEventListener('change', () => {
+  if (hasChanges()) {
+    [$('proyecto').value, $('proyecto-nuevo').value] = lastGroup;
+    $('estado-revisar').textContent = 'Antes de cambiar de grupo, guardá o cerrá este documento.';
+    return;
+  }
+  closeDraft();
+  lastGroup = [$('proyecto').value, $('proyecto-nuevo').value];
+  projectChanged();
+});
 
 async function enter() {
   const me = await api('GET', '/api/v1/me');
   const options = me.projects.map(name => new Option(name, name));
-  if (me.admin || !options.length) options.push(new Option('Proyecto nuevo…', NUEVO));
+  if (me.admin || (me.canWrite && !options.length)) options.push(new Option('Grupo nuevo…', NUEVO));
   $('proyecto').replaceChildren(...options);
   $('elegir-proyecto').hidden = options.length < 2 && me.projects.length === 1;
   $('proyecto-nuevo').hidden = $('proyecto').value !== NUEVO;
+  lastGroup = [$('proyecto').value, ''];
   $('tab-ia').hidden = !me.admin;
+  $('tab-docs').hidden = !me.canWrite;
   sessionStorage.setItem('clave', $('clave').value);
   $('entrar').hidden = true;
   $('app').hidden = false;
