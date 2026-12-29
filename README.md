@@ -173,6 +173,21 @@ API_KEYS=clave-maestra:*,clave-de-la-web:leer=publicos,clave-de-la-intranet:leer
 
 Cada clave accede solo a los grupos que lista. Con `leer=` busca y pregunta, pero no puede subir, cambiar ni borrar, ni ver lo que falta revisar: usá esa para las apps. Sin `leer=` también administra los documentos de sus grupos, y con `*` entra a todos. Para generar una clave: `openssl rand -hex 24`. **Sin `API_KEYS`, el servicio queda abierto** a cualquiera que llegue a él: no lo publiques en internet así.
 
+## Ver qué se pregunta y poner topes
+
+En `/probar`, con una clave que entre a todos los grupos (`*`), la pestaña **Uso** muestra:
+
+- **Las preguntas que no encontraron nada**, que dicen qué documentos faltan, y también todas las demás.
+- **Cada clave**: consultas y gasto de hoy y del mes. Ahí mismo le ponés un nombre y, si querés, un tope de consultas por día, de dólares por mes o los dos. Se aplica enseguida, sin reiniciar. De entrada no hay topes.
+
+Al llegar a un tope, la clave recibe `429` con `"error": "LIMIT_REACHED"` y las demás siguen andando: tu app tiene que contemplarlo. Se renueva a la medianoche o el día 1, hora de Argentina (`TZ` la cambia). El tope de dinero frena las consultas y las cargas, pero nunca guardar una corrección. Los pedidos que ya estaban en curso terminan, así que puede pasarse por poco.
+
+El gasto se calcula con los tokens que informa Gemini y sus precios de lista, que están en `src/services/usage.ts` y hay que actualizar si Google los cambia. Con una clave gratuita es solo una referencia. Lo que tu app gaste por su cuenta, sin pasar por este servicio, no se ve. Si cambiás la clave de una app cuenta como una nueva: volvé a ponerle el tope.
+
+**Qué se guarda de cada pregunta:** el texto, la fecha, la clave, el grupo y qué documentos encontró. No se guardan la respuesta, el historial ni el teléfono. Antes de guardar se tapan números largos, correos, enlaces y nombres, pero un nombre en minúscula o al comienzo de la frase puede quedar. Se borran solas a los 30 días (`QUERY_LOG_DAYS`; con `0` no se guarda ninguna) y no entran en las copias de seguridad.
+
+Por código: `GET /api/v1/admin/usage`, `PUT /api/v1/admin/usage/{app}`, `GET` y `DELETE /api/v1/admin/queries`.
+
 ## Cambiar la clave y el modelo sin reiniciar
 
 Con una clave de API que tenga acceso a todos los proyectos (`*`), tu aplicación puede ver y cambiar la clave y el modelo de Gemini:
@@ -202,7 +217,8 @@ Vale para todos los proyectos. La clave se comprueba contra Google, se guarda en
 | `EMBEDDINGS_PROVIDER` | `gemini` si hay clave, si no `none` | Búsqueda por significado: `gemini`, `ollama` o `none` |
 | `OLLAMA_EMBEDDING_MODEL` | `embeddinggemma` | Modelo de búsqueda con Ollama |
 | `MIN_RELEVANCE` | `1` | Cuánto tiene que ver un fragmento con la pregunta para devolverlo. Más bajo deja pasar más; `0` no descarta nada |
-| `RATE_LIMIT_MAX` | `120` | Pedidos por minuto y por IP |
+| `QUERY_LOG_DAYS` | `30` | Días que se guardan las preguntas. `0` no guarda ninguna |
+| `RATE_LIMIT_MAX` | `120` | Pedidos por minuto de cada clave, o de cada IP si no hay clave |
 
 `.env.example` ya trae valores para empezar.
 

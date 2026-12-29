@@ -28,30 +28,17 @@ export class MetricsService {
     this.metrics.requestsTotal += 1;
   }
 
-  public recordAIUsage(
-    engine: 'ollama-qwen2.5:3b' | 'gemini-3.5-flash-lite' | 'system-contingency' | 'inference-unavailable' | (string & {}),
-    inputText: string,
-    outputText: string
-  ) {
-    // Estimación KISS de tokens (aprox 4 caracteres por token)
-    const tokensIn = Math.ceil(inputText.length / 4);
-    const tokensOut = Math.ceil(outputText.length / 4);
+  /** Qué motor respondió cada consulta. */
+  public recordEngine(engine: string) {
+    const name = engine.startsWith('ollama') ? 'ollama' : engine.startsWith('gemini') ? 'gemini' : 'fallback';
+    this.metrics.engineUsage[name] += 1;
+  }
 
+  /** Suma de todas las claves desde que arrancó. Lo guardado por clave está en usage.ts. */
+  public recordTokens(tokensIn: number, tokensOut: number, costUsd: number) {
     this.metrics.tokensInEstimated += tokensIn;
     this.metrics.tokensOutEstimated += tokensOut;
-
-    if (engine.startsWith('ollama')) {
-      this.metrics.engineUsage.ollama += 1;
-      // Ollama local = $0.00 USD
-    } else if (engine.startsWith('gemini')) {
-      this.metrics.engineUsage.gemini += 1;
-      // Gemini 2.5 Flash aprox: $0.075 / 1M in, $0.30 / 1M out
-      const cost = (tokensIn * 0.000000075) + (tokensOut * 0.00000030);
-      this.metrics.costEstimateUsd += cost;
-    } else {
-      this.metrics.engineUsage.fallback += 1;
-      // Fallback determinista = $0.00 USD
-    }
+    this.metrics.costEstimateUsd += costUsd;
   }
 
   public getMetrics() {

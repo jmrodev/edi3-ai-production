@@ -9,6 +9,7 @@ if (replaced) console.log(`[rag] Se restaur√≥ la copia de seguridad. Lo que hab√
 
 const { buildApp } = await import('./app.js');
 const { knowledgeService } = await import('./services/knowledge.js');
+const { queryLog } = await import('./services/query-log.js');
 
 const app = buildApp();
 const port = Number(process.env.PORT) || 8000;
@@ -19,6 +20,7 @@ async function start() {
     await app.listen({ port, host });
     console.log(`[rag] Servidor HTTP escuchando en http://${host}:${port}`);
     knowledgeService.startCompleting();
+    queryLog.startPurging();
     if (dbPath) startBackups(dbPath);
   } catch (err) {
     console.error('Error al iniciar el servidor:', err);

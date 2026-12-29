@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { estimateTokens, usageService } from './usage.js';
 
 export type EmbeddingPurpose = 'query' | 'document';
 
@@ -97,6 +98,9 @@ class GeminiEmbeddings implements EmbeddingProvider {
         this.pausedUntil = Math.max(this.pausedUntil, Date.now() + requestedDelayMs(error));
         throw error;
       });
+      usageService.recordModel(
+        this.model, response.usageMetadata?.promptTokenCount || estimateTokens(batch.join('')), 0
+      );
       return (response.embeddings || []).map(e => e.values);
     });
   }

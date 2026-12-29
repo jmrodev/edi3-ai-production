@@ -107,6 +107,21 @@ export const AskRequestSchema = z.object({
   }).strict()).max(10).optional()
 }).strict();
 
+export const AppParamsSchema = z.object({ app: z.string().regex(/^[a-z0-9-]{2,64}$/) }).strict();
+/** null: sin tope. 0: la clave no puede consultar. */
+export const AppLimitsSchema = z.object({
+  name: z.string().trim().min(1).max(60).refine(val => !val.includes('\0'), 'Caracteres nulos prohibidos').nullable(),
+  dailyQueries: z.number().int().min(0).max(1000000).nullable(),
+  monthlyUsd: z.number().min(0).max(100000).nullable()
+}).strict();
+
+export const QueryLogQuerySchema = z.object({
+  outcome: z.enum(['found', 'not_found', 'unavailable']).optional(),
+  app: AppParamsSchema.shape.app.optional(),
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50)
+}).strict();
+
 export type PatientMessageRequest = z.infer<typeof PatientMessageRequestSchema>;
 export type KnowledgeDocumentRequest = z.infer<typeof KnowledgeDocumentRequestSchema>;
 export type SystemConfig = z.infer<typeof SystemConfigSchema>;
